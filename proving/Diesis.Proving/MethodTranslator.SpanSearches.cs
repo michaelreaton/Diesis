@@ -94,7 +94,7 @@ internal sealed partial class MethodTranslator
     {
         MethodModel model = ModelOfOneThatKeepsNothing(search, instruction);
         if (_handled.Count > 0) RequireNothingCaught(ThrownBy(model), instruction);
-        if (_handled.Count > 0) RequireRoom(model, instruction);
+        RequireRoom(model, instruction);
         _callIsHarmless = !HasEffect(model);
         ModelValue result = _values.Variable(model.Result, null);
         StepPlace rest = place.Below();

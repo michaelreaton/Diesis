@@ -248,6 +248,9 @@ internal sealed class CodeState(
     /// <summary>The local variables in which the constructor of an interpolated text has run on every way to here. With any other one nothing can be done.</summary>
     public ImmutableHashSet<int> BegunTexts { get; set; } = [];
 
+    /// <summary>For each variable in which an interpolated text is put together, how many characters it has by now at most. One that is not here can be of any length.</summary>
+    public ImmutableDictionary<int, int> Written { get; set; } = ImmutableDictionary<int, int>.Empty;
+
     /// <summary>Whether the value in each local came from an effect since the last branch. The code of a value that is read from there counts as if it did the same.</summary>
     public bool[] LocalHasEffect { get; } = localHasEffect ?? new bool[locals.Length];
 
@@ -354,7 +357,8 @@ internal sealed class CodeState(
     public bool IsSameAs(CodeState other)
         => Arguments.AsSpan().SequenceEqual(other.Arguments) && Locals.AsSpan().SequenceEqual(other.Locals) && Places.AsSpan().SequenceEqual(other.Places) && Stack.SequenceEqual(other.Stack)
             && KeptBelow == other.KeptBelow && LocalHasEffect.AsSpan().SequenceEqual(other.LocalHasEffect) && StackHasEffect.AsSpan().SequenceEqual(other.StackHasEffect)
-            && BegunTexts.SetEquals(other.BegunTexts) && (MessageHandlers ?? []).Count == (other.MessageHandlers ?? []).Count && !(MessageHandlers ?? []).Except(other.MessageHandlers ?? []).Any()
+            && BegunTexts.SetEquals(other.BegunTexts) && Written.Count == other.Written.Count && Written.All(w => other.Written.TryGetValue(w.Key, out int most) && most == w.Value)
+            && (MessageHandlers ?? []).Count == (other.MessageHandlers ?? []).Count && !(MessageHandlers ?? []).Except(other.MessageHandlers ?? []).Any()
             && (FormatArrays ?? []).Count == (other.FormatArrays ?? []).Count
             && (FormatArrays ?? []).All(a => other.FormatArrays!.TryGetValue(a.Key, out ModelValue?[]? items) && a.Value.AsSpan().SequenceEqual(items));
 
@@ -370,6 +374,7 @@ internal sealed class CodeState(
         {
             KeptBelow = states[0].KeptBelow,
             BegunTexts = states.Select(static s => s.BegunTexts).Aggregate(static (x, y) => x.Intersect(y)),
+            Written = MeetWritten(states),
         };
 
     private static Dictionary<ModelValue, ModelValue?[]>? MeetFormatArrays(CodeState[] states)
@@ -393,6 +398,9 @@ internal sealed class CodeState(
         return joined;
     }
 
+    private static ImmutableDictionary<int, int> MeetWritten(CodeState[] states)
+        => states[0].Written.Where(w => states.All(s => s.Written.ContainsKey(w.Key))).ToImmutableDictionary(static w => w.Key, w => states.Max(s => s.Written[w.Key]));
+
     private static Dictionary<int, bool>? MeetMessageHandlers(CodeState[] states)
     {
         if (states[0].MessageHandlers is not { Count: > 0 } first) return null;
@@ -408,7 +416,7 @@ internal sealed class CodeState(
         var copy = new CodeState(
             [.. Arguments], [.. Locals], [.. Places], [.. Stack],
             FormatArrays is null ? null : FormatArrays.ToDictionary(static kv => kv.Key, static kv => (ModelValue?[])[.. kv.Value]),
-            MessageHandlers is null ? null : new Dictionary<int, bool>(MessageHandlers), [.. LocalHasEffect], stackHasEffect) { Effects = Effects, KeptBelow = KeptBelow, _untouched = _untouched, BegunTexts = BegunTexts };
+            MessageHandlers is null ? null : new Dictionary<int, bool>(MessageHandlers), [.. LocalHasEffect], stackHasEffect) { Effects = Effects, KeptBelow = KeptBelow, _untouched = _untouched, BegunTexts = BegunTexts, Written = Written };
         copy._begins.AddRange(_begins);
         return copy;
     }

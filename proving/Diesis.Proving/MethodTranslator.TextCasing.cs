@@ -344,6 +344,7 @@ internal sealed partial class MethodTranslator
             ?? throw Refuse($"the method {callee.Display}", instruction);
         ModelValue fresh = _values.NewArray(ModelType.Bits16, _values.Length(units));
         if (InvokeDirectModel(asciiConvert, [units, fresh], instruction, ref place) is not { } callRes) return false;
+        // It is as long as the text was.
         Push(state, _values.TextOf(_values.Part(callRes, 1)));
         return true;
     }

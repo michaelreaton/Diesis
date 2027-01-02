@@ -14,7 +14,7 @@ namespace Diesis.Proving;
 /// <remarks>
 /// What the constructor of an exception does. A model says nothing of it, so it has to do nothing that a model would have to say. It may hand arguments and constants on to the constructor of its base class, calculate without
 /// an exception, write fields of its own object, and put together a text of values that .NET itself writes. Only the forms for that are named here, and of each value it is known where it comes from and of which type it is.
-/// Everything else has no model.
+/// Everything else has no model. And of each text it is known how many characters it has at most, if there is a reason to say so: where the end of the memory is caught, one that could be too long for .NET has no model.
 /// </remarks>
 internal sealed partial class MethodTranslator
 {
@@ -63,14 +63,24 @@ internal sealed partial class MethodTranslator
     /// <param name="Text">The text that stands in the code.</param>
     /// <param name="Boxed">The type of what is in a box.</param>
     /// <param name="Number">The number that stands in the code, or that of the local variable an address leads to. It is -1 for an argument.</param>
-    private readonly record struct Given(Origin Origin, CilType? Type = null, string? Text = null, KnownType? Boxed = null, int Number = 0);
+    /// <param name="Most">How many characters a text has at most, where there is a reason to say so. Without one it can be of any length.</param>
+    private readonly record struct Given(Origin Origin, CilType? Type = null, string? Text = null, KnownType? Boxed = null, int Number = 0, int? Most = null);
+
+    /// <summary>
+    /// How many characters the longest text has at most that the constructors of an exception make, as in <c>: Exception("no row " + name)</c>, and all together that they put into interpolated texts. Each instruction of
+    /// them runs once at most.
+    /// </summary>
+    private int _mostInException, _writtenInException;
 
     /// <summary>Whether the constructor of an exception does nothing but what is named here.</summary>
-    private bool IsPureExceptionConstructor(CilMethod constructor)
+    /// <param name="constructor">The constructor.</param>
+    /// <param name="most">How many characters each argument has at most.</param>
+    private bool IsPureExceptionConstructor(CilMethod constructor, int[] most)
     {
+        _mostInException = _writtenInException = 0;
         try
         {
-            FollowExceptionConstructor(constructor, constructor, []);
+            FollowExceptionConstructor(constructor, most, constructor, []);
             return true;
         }
         catch (NotModeledException)
@@ -80,10 +90,11 @@ internal sealed partial class MethodTranslator
     }
 
     /// <param name="constructor">The constructor, or one that it calls for the same object.</param>
+    /// <param name="most">How many characters each argument has at most.</param>
     /// <param name="first">The constructor of the exception that is made.</param>
     /// <param name="before">Those that have been followed.</param>
     /// <exception cref="NotModeledException">It does something else.</exception>
-    private void FollowExceptionConstructor(CilMethod constructor, CilMethod first, HashSet<CilMethod> before)
+    private void FollowExceptionConstructor(CilMethod constructor, int[] most, CilMethod first, HashSet<CilMethod> before)
     {
         if (!IsExceptionType(constructor.Assembly, constructor.DeclaringType) || HasSerializationParameter(constructor)) throw Other("another constructor");
         if (constructor.Assembly.Name == CoreLibrary && constructor.TypeName == "System.Exception") return;
@@ -136,10 +147,11 @@ internal sealed partial class MethodTranslator
             if (one.Origin is Origin.Unwritten || other.Origin is Origin.Unwritten) return default;
             if (one with { Type = null } == other with { Type = null } && (one.Type is null || one.Type.SameAs(other.Type!))) return one;
             if (!IsPlain(one) || !IsPlain(other)) return default;
-            if (one.Type is null || other.Type is null) return IsReference(one) && IsReference(other) ? new Given(Origin.Value, one.Type ?? other.Type) : default;
-            if (one.Type.SameAs(other.Type)) return new Given(Origin.Value, one.Type);
+            int? longer = one.Most is { } a && other.Most is { } b ? Math.Max(a, b) : null;
+            if (one.Type is null || other.Type is null) return IsReference(one) && IsReference(other) ? new Given(Origin.Value, one.Type ?? other.Type, Most: longer) : default;
+            if (one.Type.SameAs(other.Type)) return new Given(Origin.Value, one.Type, Most: longer);
             if (SizeOf(one.Type) is { } size && size == SizeOf(other.Type)) return new Given(Origin.Value, one.Type);
-            return IsReference(one) && IsReference(other) ? new Given(Origin.Value, Primitive(PrimitiveTypeCode.Object)) : default;
+            return IsReference(one) && IsReference(other) ? new Given(Origin.Value, Primitive(PrimitiveTypeCode.Object), Most: longer) : default;
         }
 
         void Follow(CilInstruction instruction, List<Given> stack, Given[] locals)
@@ -166,7 +178,7 @@ internal sealed partial class MethodTranslator
                     stack.Add(new Given(Origin.Variable, types[Local(instruction)], Number: Local(instruction)));
                     return;
                 case ILOpCode.Ldarg or ILOpCode.Ldarg_s or (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3):
-                    stack.Add(CilStack.ArgumentOf(instruction) == 0 ? new Given(Origin.This) : new Given(Origin.Value, Argument(instruction)));
+                    stack.Add(CilStack.ArgumentOf(instruction) is > 0 and { } number ? OfArgument(Argument(instruction), most[number - 1]) : new Given(Origin.This));
                     return;
                 case ILOpCode.Ldloc or ILOpCode.Ldloc_s or (>= ILOpCode.Ldloc_0 and <= ILOpCode.Ldloc_3):
                     stack.Add(locals[Local(instruction)] is var there && (there.Origin == Origin.This || IsPlain(there)) ? there : throw Other("a variable that is read before it is written"));
@@ -192,13 +204,14 @@ internal sealed partial class MethodTranslator
                     stack.Add(new Given(Origin.Value, Primitive(PrimitiveTypeCode.Double)));
                     return;
                 case ILOpCode.Ldnull:
-                    stack.Add(new Given(Origin.Null));
+                    stack.Add(new Given(Origin.Null, Most: 0));
                     return;
                 case ILOpCode.Ldstr:
-                    stack.Add(new Given(Origin.Literal, @string, constructor.Assembly.Metadata.GetUserString(MetadataTokens.UserStringHandle((int)instruction.Operand & 0xffffff))));
+                    string literal = constructor.Assembly.Metadata.GetUserString(MetadataTokens.UserStringHandle((int)instruction.Operand & 0xffffff));
+                    stack.Add(new Given(Origin.Literal, @string, literal, Most: literal.Length));
                     return;
                 case ILOpCode.Ldsfld:
-                    stack.Add(new Given(Origin.Value, TypeOfKnownField(constructor.Assembly, CilStack.TokenOf(instruction))));
+                    stack.Add(new Given(Origin.Value, TypeOfKnownField(constructor.Assembly, CilStack.TokenOf(instruction), out int? length), Most: length));
                     return;
 
                 case ILOpCode.Ldfld:
@@ -280,7 +293,8 @@ internal sealed partial class MethodTranslator
                     CilType returns = called.Signature.ReturnType;
                     if (called.IsStatic ? !CallsPureFunction(called, given)
                         : Take() is var on && !(on.Origin == Origin.This ? CallsOnItself(called, given, instruction.Operation == ILOpCode.Callvirt) : on.Origin == Origin.Variable && CallsOnVariable(called, given, on, locals))) throw Other(instruction);
-                    if (!called.IsConstructor && !returns.Is(PrimitiveTypeCode.Void)) stack.Add(new Given(called is { TypeName: Culture, Name: "get_InvariantCulture" } ? Origin.InvariantCulture : IsMessage(called) ? Origin.Message : Origin.Value, returns));
+                    int? made = IsString(returns) || called.TypeName == Interpolation ? MostJoined(called, given) : null;
+                    if (!called.IsConstructor && !returns.Is(PrimitiveTypeCode.Void)) stack.Add(new Given(called is { TypeName: Culture, Name: "get_InvariantCulture" } ? Origin.InvariantCulture : IsMessage(called) ? Origin.Message : Origin.Value, returns, Most: made));
                     return;
                 }
                 default:
@@ -329,7 +343,7 @@ internal sealed partial class MethodTranslator
             if (called.IsConstructor)
             {
                 if (!IsOrDerivesFrom(constructor, called.Assembly, called.DeclaringType)) return false;
-                FollowExceptionConstructor(called, first, before);
+                FollowExceptionConstructor(called, [.. given.Select((g, i) => MostOf(g, called.Signature.ParameterTypes[i]))], first, before);
                 return true;
             }
             if (called is { Assembly.Name: CoreLibrary, TypeName: "System.Exception", Name: "set_HResult" or "set_Source" or "set_HelpLink" }) return !isVirtual || !called.IsOverridable || !IsReplaced(called, first);
@@ -375,12 +389,48 @@ internal sealed partial class MethodTranslator
         CilType Argument(CilInstruction instruction)
             => CilStack.ArgumentOf(instruction) is > 0 and { } number && number <= constructor.Signature.ParameterTypes.Length && constructor.Signature.ParameterTypes[number - 1] is var type && !IsInterpolatedStringHandler(type) ? type : throw Other("another argument");
 
+        // A number is as long as the type says with which it is written. That can be an enum with long names.
+        static Given OfArgument(CilType type, int most) => new(Origin.Value, type, Most: IsReference(type) ? most : null);
+
         CilType Named(CilInstruction instruction) => CodeTypes.AsInSignature(CilMethod.TypeAt(constructor.Assembly, CilStack.TokenOf(instruction), CilContext.None));
 
         CilMethod Called(CilInstruction instruction) => CilMethod.Resolve(constructor.Assembly, CilStack.TokenOf(instruction), CilContext.None);
 
         NotModeledException Other(object what) => new(what is CilInstruction { Operation: var operation } ? $"the instruction {operation}" : $"{what}", constructor.Display);
     }
+
+    /// <summary>A constructor of an exception calls a method that gives a text, or adds to one.</summary>
+    /// <returns>How many characters that text has at most.</returns>
+    private int MostJoined(CilMethod called, Given[] given)
+    {
+        int[] parts = [.. given.Select((g, i) => g.Origin == Origin.InvariantCulture ? 0 : MostOf(g, i == 0 && called.TypeArguments is [var only] ? only : called.Signature.ParameterTypes[i]))];
+        long most = parts.Sum(static p => (long)p);
+        if (called.TypeName == Interpolation)
+        {
+            // An interpolated text that is begun gets a number for its characters, and for its values.
+            most = _writtenInException = (int)Math.Min(Long, _writtenInException + (called.IsConstructor ? 0 : most + (called.Name == "AppendFormatted" ? MostFormatAlignment : 0)));
+        }
+        else if (called.TypeName == Messages)
+        {
+            most = MostOfNumber + (MostPlacesInMessage * most);
+        }
+        else if (called.Name == "Format")
+        {
+            // A format can have several places for what comes behind it, each with a width.
+            most += given.FirstOrDefault(static g => g.Origin == Origin.Literal).Text is { } format ? format.Count(static c => c == '{') * (MostFormatAlignment + (long)parts.Max()) : Long;
+        }
+        else if (called.TypeName != "System.String")
+        {
+            // The text of a number.
+            most = Numbers.Contains(called.TypeName) ? MostOfNumber : Long;
+        }
+        int length = (int)Math.Min(Long, most);
+        _mostInException = Math.Max(_mostInException, length);
+        return length;
+    }
+
+    /// <summary>How many characters come from a value where one of this type belongs: of a text as many as somebody had a reason to say, and of everything else what .NET writes for its type.</summary>
+    private int MostOf(Given given, CilType type) => IsReference(type) ? given.Most ?? (given.Boxed is { } boxed ? MostWritten(boxed) : Long) : MostWritten(type);
 
     /// <summary>Whether a value can be put into a variable, a field or an argument.</summary>
     private static bool IsPlain(Given given) => given.Origin is Origin.Value or Origin.Null or Origin.Literal or Origin.Number or Origin.InvariantCulture or Origin.Message or Origin.Boxed;
@@ -444,11 +494,15 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>The type of a <c>static</c> field that has one value for good, and for which no code runs that does something else.</summary>
-    private CilType TypeOfKnownField(CodeAssembly from, EntityHandle token)
+    /// <param name="from">Where the field is named.</param>
+    /// <param name="token">Its name there.</param>
+    /// <param name="most">How many characters it has, if it is a text.</param>
+    private CilType TypeOfKnownField(CodeAssembly from, EntityHandle token, out int? most)
     {
         (CodeAssembly home, FieldDefinitionHandle handle) = CodeTypes.FieldOf(from, token);
         FieldDefinition field = home.Metadata.GetFieldDefinition(handle);
-        if (!home.Library.StaticFields.IsEmptyText(home, handle)) home.Library.StaticFields.ValueOf(home, handle, _method, _models);
+        if (home.Library.StaticFields.IsEmptyText(home, handle)) most = 0;
+        else most = home.Library.StaticFields.ValueOf(home, handle, _method, _models).Value is var value && IsCharacters(value) && HasFew(value) ? MostOf(value) : null;
         return field.DecodeSignature(home.Types, CilContext.None);
     }
 

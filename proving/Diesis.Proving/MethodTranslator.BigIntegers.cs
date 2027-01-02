@@ -137,6 +137,8 @@ internal sealed partial class MethodTranslator
         if (!callee.IsStatic && callee.Name == "ToByteArray" && types.All(static t => t.Is(PrimitiveTypeCode.Boolean)) && types.Length is 0 or 2)
         {
             if (WriteBytes(types.Length == 0 ? _values.False : null, ref place) is not { } bytes) return false;
+            // .NET has no number with so many bytes that they would not fit into an array.
+            NeedsNoRoom();
             Make(bytes, callee.Signature.ReturnType, instruction, state);
             return true;
         }

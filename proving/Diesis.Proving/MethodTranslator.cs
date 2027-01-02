@@ -69,8 +69,14 @@ internal sealed record MethodModel(
     /// <summary>Whether its result is a part of the array that it is given, as with <c>Trim</c> of a span. The model says what is in that part when the method ends, and only a caller that knows this may go on with it.</summary>
     public bool GivesPart { get; init; }
 
-    /// <summary>Whether each new array or text in it is at most as long as one that it is given. .NET has a limit for the length, and those stay below it.</summary>
+    /// <summary>
+    /// Whether each new array or text that it or a callee makes is short, or at most as long as one that is there. .NET has a limit for the length, and those stay below it. Nothing but this makes a call of it safe
+    /// where the end of the memory is caught, so it is said only of a method whose makers were all looked at.
+    /// </summary>
     public bool MakesNoLonger { get; init; }
+
+    /// <summary>How many characters its result has at most, if that is a text of which nothing is known. See <see cref="MakesNoLonger"/>.</summary>
+    public int MostOfUnknown { get; init; } = int.MaxValue;
 
     /// <summary>Whether it is what a test asks, with the unknown values in the test as its inputs, and not the parameters of the method.</summary>
     public bool IsOfTest { get; init; }
@@ -220,7 +226,6 @@ internal sealed partial class MethodTranslator
 {
     private readonly CilMethod _method;
     private readonly ModelValues _values;
-    private readonly ModelValue _opaque;
 
     /// <summary>A new interpolated text on the stack, and on a way that only throws one for the invariant culture or for another one. It can only go into its variable.</summary>
     private readonly ModelValue _begunText, _begunInvariantText, _begunMessage;
@@ -243,6 +248,9 @@ internal sealed partial class MethodTranslator
 
     /// <summary>The comparer of .NET for the type that is compared.</summary>
     private readonly ModelValue _comparer;
+
+    /// <summary>What <c>StringComparer.Ordinal</c> and <c>StringComparer.OrdinalIgnoreCase</c> give.</summary>
+    private readonly ModelValue _ordinal, _ignoringCase;
 
     /// <summary>For an instruction that can make an array or an object, or put aside one: the number of the place for it, after those of the parameters.</summary>
     private readonly Dictionary<int, int> _madeAt = [];
@@ -280,7 +288,7 @@ internal sealed partial class MethodTranslator
         _method = method;
         _values = values;
         _assembly = method.Assembly;
-        _opaque = values.Variable(ModelType.Opaque, null);
+        _unknown = new UnknownTexts(values);
         _begunText = values.Variable(ModelType.Opaque, null);
         _begunInvariantText = values.Variable(ModelType.Opaque, null);
         _begunMessage = values.Variable(ModelType.Opaque, null);
@@ -288,6 +296,8 @@ internal sealed partial class MethodTranslator
         _culture = values.Variable(ModelType.Opaque, null);
         _null = values.Variable(ModelType.Opaque, null);
         _comparer = values.Variable(ModelType.Opaque, null);
+        _ordinal = values.Variable(ModelType.Opaque, null);
+        _ignoringCase = values.Variable(ModelType.Opaque, null);
 
         if (method.Signature.ParameterTypes.Any(static p => p.IsPlace && CodeTypes.ElementOfSpan(p.Element!) is not null)) throw Refuse("a reference to a span");
         if (method.Signature.ParameterTypes.Any(static p => p.IsPlace && CodeTypes.ElementOfMemory(p.Element!) is not null)) throw Refuse("a reference to a Memory");
@@ -362,7 +372,9 @@ internal sealed partial class MethodTranslator
     /// <param name="roundsMeet">Whether ways out of different loops meet also where the model has few copies without that.</param>
     public static MethodModel Translate(CilMethod method, Func<CilMethod, MethodModel> models, bool roundsMeet = false)
     {
-        if ((SpanSearchModel(method) ?? ChangedTextModel(method) ?? TextModel(method)) is { } known) return known;
+        // These two only look for something.
+        if ((SpanSearchModel(method) ?? SearchIgnoringCaseModel(method)) is { } search) return search with { MakesNoLonger = true };
+        if ((ChangedTextModel(method) ?? TextModel(method)) is { } known) return known;
         MethodTranslator translator;
         MethodModel? model = null;
         bool asksForNull = false, partsArePlaces = false;
@@ -413,7 +425,7 @@ internal sealed partial class MethodTranslator
             if (!parameter.IsPlace)
             {
                 // Nothing depends on an object of an unknown type or an uninspected exception argument. The model has no place for it, and none for a text that is not read.
-                arguments[i] = parameter.Type.Is(PrimitiveTypeCode.Object) || IsExceptionType(parameter.Type) ? _opaque : inputs[i] = _values.Variable(TypeOfParameter(parameter), parameter.Name);
+                arguments[i] = parameter.Type.Is(PrimitiveTypeCode.Object) || IsExceptionType(parameter.Type) ? _unknown.OfAnyLength() : inputs[i] = _values.Variable(TypeOfParameter(parameter), parameter.Name);
                 if (inputs[i] is { } input) _parameterOf.Add(input, i);
                 continue;
             }
@@ -509,6 +521,8 @@ internal sealed partial class MethodTranslator
             LeftOut = leftOut,
             HasPower = _hasPower,
             MakesOfBits = _makesOfBits,
+            MakesNoLonger = _makesNoLonger,
+            MostOfUnknown = _root.Step is ReturnStep { Result: { } text } ? _unknown.MostOf(text) ?? Long : Long,
         };
     }
 
@@ -1445,8 +1459,13 @@ internal sealed partial class MethodTranslator
 
         ModelValue InRound(ModelValue value, string? name, int number, ImmutableArray<int> path)
         {
-            if (IsAnyText(value) || IsBoxedValue(value)) return _blocks.ChangesInLoop(block, number) ? _opaque : IsBoxedValue(value) ? BoxInRound(value, number) : value;
-            if ((value == _culture || value == _invariantCulture) && !_blocks.ChangesInLoop(block, number)) return value;
+            if (IsAnyText(value) || IsBoxedValue(value))
+            {
+                if (!_blocks.ChangesInLoop(block, number)) return IsBoxedValue(value) ? BoxInRound(value, number) : value;
+                // Each round can make it longer.
+                return _unknown.OfAnyLength();
+            }
+            if ((value == _culture || value == _invariantCulture || IsComparer(value)) && !_blocks.ChangesInLoop(block, number)) return value;
             if (IsKnownType(value) || IsTypeHandle(value))
             {
                 loop.References.Add((number, path, value));
@@ -1566,7 +1585,7 @@ internal sealed partial class MethodTranslator
         Dictionary<ModelValue, ModelValue> parts = PartsOfNextRound(loop, state, place);
         var step = new NextStep(loop, [.. loop.State.Select(v => parts.GetValueOrDefault(v.Variable) ?? (
             state.Variable(v.Number) is { } whole && _values.At(whole, v.Path.AsSpan()) is var value && value.Type == v.Variable.Type ? Checked(value, v.Variable)
-                : throw Refuse(state.Variable(v.Number) == _opaque ? "a text that is not known" : "a variable that is read before it is written")))]);
+                : throw Refuse(state.Variable(v.Number) is { } other && IsAnyText(other) ? "a text that is not known" : "a variable that is read before it is written")))]);
         NoteNextRound(loop, state);
         return step;
 
@@ -1772,7 +1791,8 @@ internal sealed partial class MethodTranslator
 
             int operands = _operands = state.Stack.Count - state.KeptBelow;
             if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt && TryCallExceptionFactory(instruction, state, block, i, place!)) return;
-            if (_handled.Count > 0) RequireRoom(instruction, state);
+            _isAskedForRoom = false;
+            if (instruction.Operation == ILOpCode.Newarr && state.Stack.Count > 0) RequireRoom(IsShort(state.Stack[^1]), AnyLength, instruction);
             Execute(instruction, state, ref place);
             if (place is null)
             {
@@ -1780,6 +1800,7 @@ internal sealed partial class MethodTranslator
                 _ended[instruction.Offset] = operands;
                 return;
             }
+            if (instruction.Operation is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj) RequireAsked(state, instruction);
             if (Asks(instruction, i)) return;
         }
         state.Begin(place);
@@ -2581,7 +2602,7 @@ internal sealed partial class MethodTranslator
             // What is put together for a text is nowhere read as a value.
             if (value == _begunText && IsInterpolatedStringHandler(_localTypes[number]))
             {
-                BeginText(number, state);
+                BeginText(_parameters.Count + number, state);
                 return true;
             }
             // A query that has no end yet, and an exception (or null in an exception local), stay what they are.
@@ -2739,32 +2760,49 @@ internal sealed partial class MethodTranslator
 
     // ---- exceptions and calls -------------------------------------------------------------
 
+    /// <summary>A new value or object. Each way to make one says whether it can need any amount of memory. One that says nothing may.</summary>
     private bool NewObject(CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
-        CilMethod constructor = Resolve(instruction);
+        if (!NewObjectOf(Resolve(instruction), instruction, state, ref place)) return false;
+        if (!_isAskedForRoom) RequireRoom(false, "a new object that may be of any length where the end of the memory is caught", instruction);
+        return true;
+    }
+
+    private bool NewObjectOf(CilMethod constructor, CilInstruction instruction, CodeState state, ref StepPlace? place)
+    {
         if (!constructor.IsConstructor) throw Refuse("a new object without a constructor", instruction);
+        RequireAll(constructor.Signature.ParameterTypes.Length, state, instruction);
         FitArguments(constructor, state, instruction);
-        if (CodeTypes.IsDelegate(constructor.Assembly, constructor.DeclaringType)) return NewDelegate(constructor, instruction, state, ref place);
+        if (CodeTypes.IsDelegate(constructor.Assembly, constructor.DeclaringType))
+        {
+            NeedsNoRoom();
+            return NewDelegate(constructor, instruction, state, ref place);
+        }
         // The runtime calls it while this method goes on, or later, and it can write to anything that the object has.
         if (!CodeTypes.IsStruct(constructor.Assembly, constructor.DeclaringType) && constructor.Assembly.HasFinalizer(constructor.DeclaringType)) throw Refuse("an object with a finalizer", instruction);
         if (IsForVariables(constructor))
         {
             Make(Nothing(CodeTypes.OfThis(constructor)), constructor.Parameters[0].Type, instruction, state);
+            NeedsNoRoom();
             return true;
         }
         if (_open is not null && constructor.TypeName == "System.Random")
         {
             for (int i = 0; i < constructor.Signature.ParameterTypes.Length; i++) Pop(state, instruction);
-            Push(state, _opaque);
+            Push(state, _unknown.OfAnyLength());
+            NeedsNoRoom();
             return true;
         }
         if (NewText(constructor, instruction, state, ref place) is { } text) return text;
         if (NewThrowMessageHandler(constructor, instruction, state) || NewInterpolation(constructor, instruction, state)) return true;
+        // A number is no longer than the bytes or the other number that it is made of, and these show an array that is there.
+        bool isSpan = CodeTypes.ElementOfSpan(constructor.Parameters[0].Type) is not null, isMemory = CodeTypes.ElementOfMemory(constructor.Parameters[0].Type) is not null;
+        if (IsDecimal(constructor) || IsWide(constructor) || IsBigInteger(constructor) || isSpan || isMemory) NeedsNoRoom();
         if (IsDecimal(constructor)) return NewDecimal(constructor, instruction, state);
         if (IsWide(constructor)) return NewWide(constructor, instruction, state);
         if (IsBigInteger(constructor)) return NewBigInteger(constructor, instruction, state, ref place);
-        if (CodeTypes.ElementOfSpan(constructor.Parameters[0].Type) is not null) return NewSpan(constructor, instruction, state, ref place);
-        if (CodeTypes.ElementOfMemory(constructor.Parameters[0].Type) is not null) return NewMemoryValue(constructor, instruction, state, ref place);
+        if (isSpan) return NewSpan(constructor, instruction, state, ref place);
+        if (isMemory) return NewMemoryValue(constructor, instruction, state, ref place);
         if (CodeTypes.ElementOfList(constructor.Parameters[0].Type) is { } listed) return NewList(constructor, listed, instruction, state, ref place);
         if (IsDictionary(constructor, instruction)) return NewList(constructor, null, instruction, state, ref place);
         if (!CodeTypes.IsStruct(constructor.Assembly, constructor.DeclaringType)
@@ -2790,6 +2828,7 @@ internal sealed partial class MethodTranslator
         {
             throw Refuse(problem.Construct, instruction);
         }
+        RequireAll(callee.Signature.ParameterTypes.Length + (callee.IsStatic ? 0 : 1), state, instruction);
         bool isOfValue = constrained is not null;
         // .NET looks at the types of all that is given before anything runs, so this comes before the question about null.
         FitArguments(callee, state, instruction);
@@ -2845,7 +2884,7 @@ internal sealed partial class MethodTranslator
         if (CallOfAsciiInvariant(callee, instruction, state, ref place) is { } asciiChar) return asciiChar;
         if (CallOfBinaryPrimitives(callee, instruction, state, ref place) is { } binary) return binary;
         RequireCountInOrder(callee, instruction, state);
-        if (CallOfText(callee, instruction, state, ref place) is { } read) return read;
+        if ((CallOfText(callee, instruction, state, ref place) ?? CallOfStringComparer(callee, instruction, state)) is { } read) return read;
         if (CallOfArray(callee, instruction, state, ref place) is { } copied) return copied;
         if (CallOfDelegate(callee, instruction, state, ref place) is { } called) return called;
         if (CallOfLinq(callee, instruction, state, ref place) is { } walked) return walked;
@@ -2859,6 +2898,12 @@ internal sealed partial class MethodTranslator
             // Such a call was followed before it came here, unless only the method that runs says what it gives.
             return place is null ? false : throw Refuse("an exception from a method that says less", instruction);
         return Call(callee, false, instruction, state, ref place);
+    }
+
+    /// <summary>Damaged code may call a method without all that it takes. That is asked here, before anyone looks at what is on the stack.</summary>
+    private void RequireAll(int taken, CodeState state, CilInstruction instruction)
+    {
+        if (state.Stack.Count < taken) throw Refuse("an empty stack", instruction);
     }
 
     /// <param name="callee">The method that is called.</param>
@@ -2979,7 +3024,8 @@ internal sealed partial class MethodTranslator
         HashSet<ModelValue> objects = [];
         bool isNewVariable = false;
         // A property that only reads or writes a field is that field.
-        ModelValue? result = GivesOnlyUnknownText(model) ? _opaque : isAccessor && model.Root.Step is ReturnStep { Result: { } plain } ? _values.Explained(() => Replace(plain, arguments), objects) : null;
+        RequireRoom(model, instruction);
+        ModelValue? result = GivesOnlyUnknownText(model) ? _unknown.Of(model.MostOfUnknown) : isAccessor && model.Root.Step is ReturnStep { Result: { } plain } ? _values.Explained(() => Replace(plain, arguments), objects) : null;
         // What the model of the method takes is looked at with everything else that is used. What it leaves out has to be looked at here: the method may have asked whether it is null.
         if (model.FollowsFields && NullsIn([.. arguments.Where(a => result is not null || !model.Parameters.Contains(a.Key)).Select(static a => a.Value)]).Count > 0)
             throw Refuse("the use of a field that may be null", instruction);
@@ -2989,7 +3035,6 @@ internal sealed partial class MethodTranslator
         {
             if (place is null) return false;
             if (_handled.Count > 0) RequireNothingCaught(ThrownBy(model), instruction);
-            if (_handled.Count > 0) RequireRoom(model, instruction);
             result = _values.Variable(model.Result, null);
             isNewVariable = true;
             if (!knowsOthers) _madeOfNothingGiven.Add(result);
@@ -3292,9 +3337,10 @@ internal sealed partial class MethodTranslator
         if (value.Place is not null && CodeTypes.IsFixed(type)) value = Settle(state, value, instruction);
         if (NarrowText(value, type) is { } text) return text;
         if ((value == _culture || value == _invariantCulture) && type.Text is (Culture or FormatProvider)) return value;
-        if (_open is not null && (IsText(type) || value == _opaque)) return _opaque;
+        if (IsComparer(value) && IsForComparer(type)) return value;
+        if (_open is not null && (IsText(type) || IsAnyText(value))) return _unknown.OfAnyLength();
         if (IsText(type) && value.Type == ModelType.Opaque) return value;
-        if (IsExceptionType(type) && (value.Type.Kind == ModelTypeKind.Exception || value == _null || value == _opaque)) return _opaque;
+        if (IsExceptionType(type) && (value.Type.Kind == ModelTypeKind.Exception || value == _null || IsAnyText(value))) return _unknown.OfAnyLength();
         // What is read or written there is compared with what the place has, each time.
         if ((type.IsPlace || type.IsReference) && (value.Type == ModelType.Address || (value == _null && type.IsReference))) return value;
         ModelType into = TypeOf(type, instruction);
@@ -3308,7 +3354,7 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether a value is a text or an object of which nothing is known.</summary>
-    private bool IsAnyText(ModelValue value) => value == _opaque;
+    private bool IsAnyText(ModelValue value) => _unknown.MostOf(value) is not null;
 
     private static string ChoiceOf(ModelValue value) => value.Type == ModelType.Address ? "a choice between places" : IsFunction(value) ? "a choice between delegates" : "a choice between objects";
 

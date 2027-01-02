@@ -36,7 +36,7 @@ internal sealed partial class MethodTranslator
         if (IsAnyText(a) || IsAnyText(b) || IsBoxedValue(a) || IsBoxedValue(b))
         {
             if (!(IsAnyText(a) || IsBoxedValue(a) || IsCharacters(a) || a == _null) || !(IsAnyText(b) || IsBoxedValue(b) || IsCharacters(b) || b == _null)) return false;
-            a = b = _opaque;
+            a = b = _unknown.Of(Math.Max(MostOfPart(a), MostOfPart(b)));
             return true;
         }
         if (!IsCharacters(a) && !IsCharacters(b)) return false;
@@ -51,14 +51,17 @@ internal sealed partial class MethodTranslator
     private void AsTexts(ModelValue[] ways)
     {
         if (!ways.Any(w => IsAnyText(w) || IsBoxedValue(w) || IsCharacters(w)) || !ways.All(w => IsAnyText(w) || IsBoxedValue(w) || IsCharacters(w) || w == _null)) return;
-        bool isKnown = !ways.Any(w => IsAnyText(w) || IsBoxedValue(w));
-        for (int i = 0; i < ways.Length; i++) ways[i] = isKnown ? OrNull(ways[i]) : _opaque;
+        ModelValue? unknown = ways.Any(w => IsAnyText(w) || IsBoxedValue(w)) ? _unknown.Of(ways.Max(MostOfPart)) : null;
+        for (int i = 0; i < ways.Length; i++) ways[i] = unknown ?? OrNull(ways[i]);
     }
 
     /// <summary>A text as a variable of the type <c>string</c> or <c>object</c> has it. Null when it is no text.</summary>
     private ModelValue? NarrowText(ModelValue value, CilType type)
-        => IsString(type) ? value == _null ? _values.Characters(null) : IsCharacters(value) || IsAnyText(value) ? value : null
-            : IsCharacters(value) && type.Is(PrimitiveTypeCode.Object) ? _opaque : null;
+    {
+        if (IsString(type)) return value == _null ? _values.Characters(null) : IsCharacters(value) || IsAnyText(value) ? value : null;
+        if (!IsCharacters(value) || !type.Is(PrimitiveTypeCode.Object)) return null;
+        return _unknown.Of(MostOf(value));
+    }
 
     /// <summary>A text whose characters are read or compared.</summary>
     private ModelValue PopText(CodeState state, CilInstruction instruction)
@@ -71,6 +74,43 @@ internal sealed partial class MethodTranslator
     /// <returns>Null when there is a step to write and no place for it, or when it always fails.</returns>
     private ModelValue? UnitsOf(ModelValue text, ref StepPlace? place)
         => Fails(_values.IsNull(text), "System.NullReferenceException", ref place) ? _values.Units(text) : null;
+
+    /// <summary>
+    /// The characters of several spans in a row, as a new text. .NET adds the lengths up with <c>checked</c>, so a sum that an <c>int</c> cannot say is an exception. Where the parts are whole texts, which are never that long,
+    /// this cannot happen, and the model does not ask.
+    /// </summary>
+    private bool JoinOfSpans(int count, CilInstruction instruction, CodeState state, ref StepPlace? place)
+    {
+        var parts = new ModelValue[count];
+        for (int i = count - 1; i >= 0; i--) parts[i] = Read(state, SpanOf(Pop(state, instruction), state, instruction), instruction);
+        if (place is null) return false;
+        bool mayOverflow = parts.Sum(MostCharacters) > int.MaxValue;
+        ModelValue all = parts[0], length = _values.Length(parts[0]);
+        foreach (ModelValue part in parts.Skip(1))
+        {
+            all = _values.Append(all, part);
+            length = _values.Binary(ModelOperation.Add, length, _values.Length(part));
+            // Neither of the two is negative, and their sum is less than 2^32. So it is below zero exactly when it is too large.
+            if (mayOverflow && !Fails(_values.Compare(ModelOperation.SignedLess, length, _values.Literal(32, 0)), "System.OverflowException", ref place)) return false;
+            if (place is null) return true;
+        }
+        PushText(all, state, instruction);
+        return true;
+    }
+
+    /// <summary>Puts a new text on the stack. Every one goes this way that may be longer than what it is made of.</summary>
+    private void PushText(ModelValue units, CodeState state, CilInstruction instruction)
+    {
+        RequireRoomForText(units, instruction);
+        Push(state, _values.TextOf(units));
+    }
+
+    /// <summary>The largest number of characters that an array of them can have: for those of a whole text the limit of .NET, which is the same in all its versions for 64 bits, and for any other what an <c>int</c> can say.</summary>
+    private static long MostCharacters(ModelValue units) => units.Operation switch
+    {
+        ModelOperation.Units => units.Arguments[0] is { Operation: ModelOperation.Text, Name: { } known } ? known.Length : 0x3FFFFFDF,
+        _ => int.MaxValue,
+    };
 
     /// <summary>
     /// With a constant text, .NET writes a comparison out where it is called, and all of it runs before the operands that stand to its left, though these come first. So the other text has to be one that they cannot
@@ -218,16 +258,18 @@ internal sealed partial class MethodTranslator
             }
             case "Equals" when types.Length == (callee.IsStatic ? 2 : 1) || (types.Length == (callee.IsStatic ? 3 : 2) && types[^1].Text == "System.StringComparison"):
             {
-                if (types[^1].Text == "System.StringComparison") RequireOrdinal(callee, Pop(state, instruction), instruction);
+                bool ignoresCase = types[^1].Text == "System.StringComparison" && IgnoresCase(callee, Pop(state, instruction), instruction);
                 ModelValue b = PopText(state, instruction), a = PopText(state, instruction);
                 if (place is null) return false;
                 int above = types.Length - (callee.IsStatic ? 2 : 1);
                 RequireInOrder(callee, b, a, above + 1, !callee.IsStatic, state, instruction);
                 RequireInOrder(callee, a, b, above, false, state, instruction);
                 if (!callee.IsStatic && !Fails(_values.IsNull(a), "System.NullReferenceException", ref place)) return false;
-                Push(state, _values.FromBool(_values.Equal(a, b)));
+                Push(state, _values.FromBool(ignoresCase ? SameTextIgnoringCase(a, b) : _values.Equal(a, b)));
                 return true;
             }
+            case "Compare" or "CompareOrdinal" when CompareOfTexts(callee, types, instruction, state) is { } compared:
+                return compared;
             case "ToString" when types.Length == 0:
             {
                 ModelValue text = PopText(state, instruction);
@@ -238,6 +280,7 @@ internal sealed partial class MethodTranslator
             case "ToCharArray" when types.Length == 0:
             {
                 if (UnitsOf(PopText(state, instruction), ref place) is not { } units) return false;
+                NeedsNoRoom();
                 Make(units, callee.Signature.ReturnType, instruction, state);
                 return true;
             }
@@ -246,8 +289,7 @@ internal sealed partial class MethodTranslator
             {
                 ModelValue letter = _values.Resize(PopNumber(state, instruction), 16, signed: false);
                 if (UnitsOf(PopText(state, instruction), ref place) is not { } units) return false;
-                ModelValue at = callee.Name == "StartsWith" ? _values.Literal(32, 0) : _values.Binary(ModelOperation.Subtract, _values.Length(units), _values.Literal(32, 1));
-                Push(state, _values.FromBool(_values.And(_values.InRange(at, units), _values.Equal(_values.Element(units, at), letter))));
+                Push(state, _values.FromBool(HasAtItsEdge(units, letter, callee.Name == "EndsWith")));
                 return true;
             }
             case "Substring":
@@ -261,6 +303,7 @@ internal sealed partial class MethodTranslator
                 ModelValue rest = _values.Binary(ModelOperation.Subtract, _values.Length(units), start);
                 if (given is not null && !Fails(_values.Compare(ModelOperation.UnsignedLess, rest, given), Outside, ref place)) return false;
                 ModelValue many = given ?? rest;
+                NeedsNoRoom();
                 Push(state, _values.TextOf(_values.Copy(units, start, _values.NewArray(ModelType.Bits16, many), _values.Literal(32, 0), many)));
                 return true;
             }
@@ -274,6 +317,7 @@ internal sealed partial class MethodTranslator
                     : _values.Or(_values.Or(_values.Compare(ModelOperation.SignedLess, start, zero), _values.Compare(ModelOperation.SignedLess, told, zero)), _values.Compare(ModelOperation.SignedLess, rest, told));
                 if (!Fails(isOutside, "System.ArgumentOutOfRangeException", ref place)) return false;
                 ModelValue before = PartOf(_values, units, zero, start);
+                NeedsNoRoom();
                 Push(state, _values.TextOf(told is null ? before : _values.Append(before, PartOf(_values, units, _values.Binary(ModelOperation.Add, start, many), _values.Binary(ModelOperation.Subtract, rest, many)))));
                 return true;
             }
@@ -284,7 +328,7 @@ internal sealed partial class MethodTranslator
                 if (!Fails(_values.IsNull(other), "System.ArgumentNullException", ref place)) return false;
                 if (!Fails(_values.Compare(ModelOperation.UnsignedLess, _values.Length(units), start), "System.ArgumentOutOfRangeException", ref place)) return false;
                 ModelValue before = PartOf(_values, units, _values.Literal(32, 0), start), after = PartOf(_values, units, start, _values.Binary(ModelOperation.Subtract, _values.Length(units), start));
-                Push(state, _values.TextOf(_values.Append(_values.Append(before, _values.Units(other)), after)));
+                PushText(_values.Append(_values.Append(before, _values.Units(other)), after), state, instruction);
                 return true;
             }
             case "PadLeft" or "PadRight" when types.Length is 1 or 2:
@@ -293,7 +337,8 @@ internal sealed partial class MethodTranslator
                 if (UnitsOf(PopText(state, instruction), ref place) is not { } units) return false;
                 ModelValue zero = _values.Literal(32, 0);
                 if (!Fails(_values.Compare(ModelOperation.SignedLess, wide, zero), "System.ArgumentOutOfRangeException", ref place)) return false;
-                RequireRoomForText(wide, instruction);
+                // It is as long as this number says, or as long as the text.
+                RequireRoom(IsShort(wide), AnyText, instruction);
                 ModelValue missing = _values.Binary(ModelOperation.Subtract, wide, _values.Length(units));
                 missing = _values.Select(_values.Compare(ModelOperation.SignedLess, zero, missing), missing, zero);
                 ModelValue room = _values.Fill(_values.NewArray(ModelType.Bits16, missing), letter);
@@ -302,9 +347,14 @@ internal sealed partial class MethodTranslator
             }
             case "Concat" when callee.IsStatic && types.All(IsString) && state.Stack.TakeLast(types.Length).Any(IsAnyText):
             {
+                long most = 0;
                 foreach (CilType _ in types)
-                    if (OrNull(Pop(state, instruction)) is var part && !IsAnyText(part) && !IsCharacters(part)) throw Refuse("a text that is not known", instruction);
-                Push(state, _opaque);
+                {
+                    ModelValue part = OrNull(Pop(state, instruction));
+                    if (!IsAnyText(part) && !IsCharacters(part)) throw Refuse("a text that is not known", instruction);
+                    most += MostOfPart(part);
+                }
+                Push(state, NewUnknownText(most, instruction));
                 return true;
             }
             case "Concat" when callee.IsStatic && types.Length == 1 && state.Stack[^1].Place is { } parts && _arraysOfParts.Contains(parts.Variable):
@@ -317,9 +367,11 @@ internal sealed partial class MethodTranslator
                 // A null among them adds nothing, and the result is never null.
                 ModelValue all = _values.EmptyArray(ModelType.Bits16);
                 foreach (ModelValue part in types.Select(_ => PopText(state, instruction)).Reverse().ToArray()) all = _values.Append(all, _values.Units(part));
-                Push(state, _values.TextOf(all));
+                PushText(all, state, instruction);
                 return true;
             }
+            case "Concat" when callee.IsStatic && types.Length is >= 2 and <= 5 && types.All(IsCharReadOnlySpan):
+                return JoinOfSpans(types.Length, instruction, state, ref place);
             case "op_Implicit" when callee.IsStatic && types is [var only] && IsString(only) && CodeTypes.ElementOfSpan(callee.Signature.ReturnType) is { } elem && elem.Is(PrimitiveTypeCode.Char):
             {
                 MakeImmutableSpan(_values.Units(PopText(state, instruction)), callee.Signature.ReturnType, instruction, state);
@@ -369,20 +421,21 @@ internal sealed partial class MethodTranslator
         {
             ModelValue many = PopNumber(state, instruction), one = _values.Resize(PopNumber(state, instruction), 16, signed: false);
             if (!Fails(_values.Compare(ModelOperation.SignedLess, many, _values.Literal(32, 0)), "System.ArgumentOutOfRangeException", ref place)) return false;
-            RequireRoomForText(many, instruction);
+            RequireRoom(IsShort(many), AnyText, instruction);
             Push(state, _values.TextOf(_values.Fill(_values.NewArray(ModelType.Bits16, many), one)));
             return true;
         }
         if (constructor.Signature.ParameterTypes is [var spanType] && CodeTypes.ElementOfSpan(spanType) is { } spanElem && spanElem.Is(PrimitiveTypeCode.Char))
         {
             ModelValue span = SpanOf(Pop(state, instruction), state, instruction);
-            Push(state, _values.TextOf(Read(state, span, instruction)));
+            PushText(Read(state, span, instruction), state, instruction);
             return true;
         }
         if (constructor.Signature.ParameterTypes is not [{ Kind: CilTypeKind.Array } only] || !only.Element!.Is(PrimitiveTypeCode.Char)) throw Refuse($"the method {constructor.Display}", instruction);
         ModelValue array = Pop(state, instruction);
         // Without an array it is the empty text.
-        Push(state, array == _null ? _values.Characters("") : _values.TextOf(Read(state, array, instruction)));
+        if (array == _null) Push(state, _values.Characters(""));
+        else PushText(Read(state, array, instruction), state, instruction);
         return true;
     }
 }

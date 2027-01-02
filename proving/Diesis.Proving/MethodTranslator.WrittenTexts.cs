@@ -60,17 +60,24 @@ internal sealed partial class MethodTranslator
         }
         for (int i = 0; i < types.Length; i++) Pop(state, instruction);
         int variable = VariableOfText(Pop(state, instruction), instruction);
-        if (callee.IsConstructor) BeginText(variable, state);
-        else RequireBegun(variable, state, instruction);
-        if (callee.Name == "ToStringAndClear") Push(state, _opaque);
+        if (callee.IsConstructor)
+        {
+            BeginText(variable, state);
+            return true;
+        }
+        RequireBegun(variable, state, instruction);
+        // A text can have a width, too.
+        if (callee.Name == "ToStringAndClear") Push(state, Finish(state, variable, instruction));
+        else AddTo(state, variable, callee.Name == "AppendLiteral" ? MostOfPart(given[0]) : MostOfPart(given[0], callee.TypeArguments is [var written] ? written : types[0]) + MostFormatAlignment, instruction);
         return true;
     }
 
     /// <summary>An interpolated text begins in a local variable. Nothing of what was there before is left.</summary>
-    private void BeginText(int variable, CodeState state)
+    private static void BeginText(int variable, CodeState state)
     {
         state.BegunTexts = state.BegunTexts.Add(variable);
-        state.MessageHandlers?.Remove(_parameters.Count + variable);
+        state.Written = state.Written.SetItem(variable, 0);
+        state.MessageHandlers?.Remove(variable);
     }
 
     /// <summary>The same first step where the code is in a <c>try</c>: the compiler makes the value first and stores it then.</summary>
@@ -81,6 +88,7 @@ internal sealed partial class MethodTranslator
         if (!IsStartOfInterpolation(types, [.. state.Stack.TakeLast(types.Length)])) throw Refuse($"the method {constructor.Display}", instruction);
         foreach (CilType _ in types) Pop(state, instruction);
         Push(state, _begunText);
+        NeedsNoRoom();
         return true;
     }
 
@@ -99,19 +107,21 @@ internal sealed partial class MethodTranslator
         }
         if (callee is not { TypeName: "System.String", Name: "Create" } || callee.Signature.ParameterTypes is not [var provider, { IsPlace: true } text]
             || provider.Text != FormatProvider || text.Element?.Text != Interpolation) return false;
-        RequireBegun(VariableOfText(Pop(state, instruction), instruction), state, instruction);
+        int variable = VariableOfText(Pop(state, instruction), instruction);
+        RequireBegun(variable, state, instruction);
         if (!IsCulture(Pop(state, instruction))) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
-        Push(state, _opaque);
+        Push(state, Finish(state, variable, instruction));
         return true;
     }
 
     private bool IsCulture(ModelValue value) => value == _culture || value == _invariantCulture || value == _null;
 
     /// <summary>The local variable in which an interpolated text is put together.</summary>
+    /// <returns>Its number among all variables, with those of the parameters before it.</returns>
     private int VariableOfText(ModelValue address, CilInstruction instruction)
     {
-        int variable = address is { Type.Kind: ModelTypeKind.Address, Place: { Path.IsEmpty: true } place } ? place.Variable - _parameters.Count : -1;
-        return variable >= 0 && variable < _localTypes.Length && _localTypes[variable].Text == Interpolation ? variable : throw Refuse("an interpolated text in another place than a variable", instruction);
+        int local = address is { Type.Kind: ModelTypeKind.Address, Place: { Path.IsEmpty: true } place } ? place.Variable - _parameters.Count : -1;
+        return local >= 0 && local < _localTypes.Length && _localTypes[local].Text == Interpolation ? _parameters.Count + local : throw Refuse("an interpolated text in another place than a variable", instruction);
     }
 
     /// <summary>Before its constructor has run, a variable has in it what was there before, and .NET would write to wherever that leads. The C# compiler always begins with the constructor.</summary>
@@ -125,8 +135,8 @@ internal sealed partial class MethodTranslator
     /// <summary>The new arrays that only hold the parts of one text until <c>string.Concat</c> puts them together, by the number of their place.</summary>
     private readonly HashSet<int> _arraysOfParts = [];
 
-    /// <summary>Those among them in which nothing is known of a part.</summary>
-    private readonly HashSet<int> _unknownParts = [];
+    /// <summary>Those among them in which nothing is known of a part, and how many characters the longest of these has at most.</summary>
+    private readonly Dictionary<int, int> _unknownParts = [];
 
     /// <summary>
     /// Finds the arrays that the compiler makes for <c>a + b + c + d + e</c>. Nobody else ever sees one: it stays on the stack, its elements are stored, and the next instruction that takes it is the call of
@@ -177,7 +187,7 @@ internal sealed partial class MethodTranslator
         ModelValue whole = array;
         while (whole.Operation == ModelOperation.SetElement) whole = whole.Arguments[0];
         if (whole.Operation != ModelOperation.NewArray || !whole.Arguments[0].IsLiteral || state.Stack[^1].Literal >= whole.Arguments[0].Literal) return false;
-        if (IsAnyText(value)) _unknownParts.Add(place.Variable);
+        if (_unknown.MostOf(value) is { } most) _unknownParts[place.Variable] = Math.Max(most, _unknownParts.GetValueOrDefault(place.Variable));
         ModelValue part = IsAnyText(value) ? _values.Characters("") : OrNull(value);
         if (!IsCharacters(part)) return false;
         state.Variable(place.Variable) = _values.SetElement(array, state.Stack[^1], part);
@@ -188,14 +198,20 @@ internal sealed partial class MethodTranslator
     /// <summary>The text of all parts in such an array. A null among them adds nothing.</summary>
     private ModelValue Joined(ModelValue parts, int place, CilInstruction instruction)
     {
-        if (_unknownParts.Contains(place)) return _opaque;
         // The last thing that was stored is the outermost. Each element is stored once.
         var stored = new SortedDictionary<UInt128, ModelValue>();
         ModelValue array = parts;
         for (; array.Operation == ModelOperation.SetElement; array = array.Arguments[0])
             if (!array.Arguments[1].IsLiteral || !stored.TryAdd(array.Arguments[1].Literal, array.Arguments[2])) throw Refuse("a text of parts that are not stored one by one", instruction);
         if (array.Operation != ModelOperation.NewArray) throw Refuse("a text of parts that are not stored one by one", instruction);
-        return _values.TextOf(stored.Values.Aggregate(_values.EmptyArray(ModelType.Bits16), (all, part) => _values.Append(all, _values.Units(part))));
+        if (_unknownParts.TryGetValue(place, out int most))
+        {
+            // Those that are not stored here are the ones of which nothing is known.
+            return NewUnknownText(IsShort(array.Arguments[0]) ? stored.Values.Sum(part => (long)MostOfPart(part)) + ((long)array.Arguments[0].Literal * most) : Long, instruction);
+        }
+        ModelValue all = stored.Values.Aggregate(_values.EmptyArray(ModelType.Bits16), (before, part) => _values.Append(before, _values.Units(part)));
+        RequireRoomForText(all, instruction);
+        return _values.TextOf(all);
     }
 
     /// <summary><c>ToString()</c> of a number, also with a format or a culture, and of one that can be missing.</summary>
@@ -206,7 +222,7 @@ internal sealed partial class MethodTranslator
         if (types.Length == 0 && SomeOf(callee.Parameters[0].Type) is var some && !some.SameAs(callee.Parameters[0].Type) && IsWrittenByDotnet(some))
         {
             Pop(state, instruction);
-            Push(state, _opaque);
+            Push(state, _unknown.Of(MostWritten(some)));
             return true;
         }
         if (!Numbers.Contains(callee.TypeName) || types.Length > 2 || state.Stack.Count <= types.Length) return false;
@@ -217,7 +233,7 @@ internal sealed partial class MethodTranslator
             else if (types[i].Text != FormatProvider || !IsCulture(given)) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
         }
         for (int i = 0; i <= types.Length; i++) Pop(state, instruction);
-        Push(state, _opaque);
+        Push(state, _unknown.Of(MostOfNumber));
         return true;
     }
 
@@ -228,7 +244,7 @@ internal sealed partial class MethodTranslator
         MemberReference member = _assembly.Metadata.GetMemberReference((MemberReferenceHandle)token);
         if (_assembly.Metadata.GetString(member.Name) != "ToString" || member.Parent.Kind == HandleKind.TypeSpecification || _assembly.NameOf(member.Parent) != "System.Object" || !_assembly.IsOfCoreLib(member.Parent)) return false;
         Pop(state, instruction);
-        Push(state, _opaque);
+        Push(state, _unknown.Of(MostWritten(written)));
         return true;
     }
 

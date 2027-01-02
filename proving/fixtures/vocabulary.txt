@@ -181,6 +181,9 @@ Dotnet.Exn.notSupported
 Dotnet.Exn.nullReference
 Dotnet.Exn.other
 Dotnet.Exn.overflow
+Dotnet.Ordinal.compare
+Dotnet.Ordinal.compareNull
+Dotnet.Ordinal.compareWithNull
 Dotnet.Outcome
 Dotnet.Outcome.bind
 Dotnet.Outcome.ifReturns
@@ -244,8 +247,16 @@ Dotnet.Text.null
 Dotnet.Text.of
 Dotnet.Text.units
 Dotnet.Unicode.category
+Dotnet.Unicode.compareIgnoringCase
+Dotnet.Unicode.compareNull
+Dotnet.Unicode.compareWithNull
 Dotnet.Unicode.isWhiteSpace
+Dotnet.Unicode.sameIgnoringCase
 Dotnet.UsualKeys
+Dotnet.Way.compare
+Dotnet.Way.compareOrdinal
+Dotnet.Way.comparer
+Dotnet.Way.spans
 Dotnet.boolLe
 Dotnet.copy
 Dotnet.down

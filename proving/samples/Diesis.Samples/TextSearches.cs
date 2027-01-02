@@ -79,8 +79,8 @@ internal static class TextSearches
         public static bool AtTheEndByLanguage(string s) => s.EndsWith("ab");
         public static int FindsByLanguage(string s) => s.IndexOf("ab");
         public static int FindsTheLastByLanguage(string s) => s.LastIndexOf("ab");
-        public static bool InAnyCase(string s, string t) => s.StartsWith(t, StringComparison.OrdinalIgnoreCase);
-        public static bool HasInAnyCase(string s, string t) => s.Contains(t, StringComparison.OrdinalIgnoreCase);
+        public static bool InAnyCase(string s, string t) => s.StartsWith(t, StringComparison.CurrentCultureIgnoreCase);
+        public static bool HasInAnyCase(string s, string t) => s.Contains(t, StringComparison.InvariantCultureIgnoreCase);
         public static bool AsToldThen(string s, string t, StringComparison how) => s.Contains(t, how);
         public static string ReplacesInAnyCase(string s, string t) => s.Replace(t, "", StringComparison.OrdinalIgnoreCase);
         public static int TheLastBefore(string s, char c, int start) => s.LastIndexOf(c, start);
