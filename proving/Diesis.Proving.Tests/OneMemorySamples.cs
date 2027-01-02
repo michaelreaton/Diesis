@@ -957,6 +957,15 @@ internal static unsafe class OneMemorySamples
 
     public static int PlaceOfEither(byte[] a, byte b, byte c) => a.AsSpan().IndexOfAny(b, c);
 
+    /// <summary>For more than five characters .NET has three ways, and the lengths decide between them.</summary>
+    public static int PlaceOfMany(string a, char b) => a.IndexOfAny([b, 'e', 'i', 'o', 'u', '\u00fc', 'y']);
+
+    public static int PlaceOfManyBehind(string a, char b) => (new string('-', 40) + a).IndexOfAny([b, 'e', 'i', 'o', 'u', '\u00fc', 'y']);
+
+    public static int LastPlaceOfMany(string a, char b) => (a + new string('-', 40)).LastIndexOfAny([b, 'e', 'i', 'o', 'u', '\u00fc', 'y']);
+
+    public static int PlaceOfNoneOfMany(string a, char b) => (new string('e', 30) + a).AsSpan().IndexOfAnyExcept([b, 'e', 'i', 'o', 'u', 'a', 'y']);
+
     /// <summary>How long an array is that was made here, no call can change.</summary>
     public static int LastOfThree(int a)
     {

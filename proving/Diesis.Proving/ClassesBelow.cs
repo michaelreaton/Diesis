@@ -208,6 +208,35 @@ internal sealed class ClassesBelow
         return !_isWhole ? null : [.. found.OrderBy(static t => t.Text, StringComparer.Ordinal)];
     }
 
+    /// <summary>
+    /// All classes behind a type that only its own assembly can have, also those of which there is one for each type that somebody chooses. Of these it is not known for which types, and each such type parameter stands for itself. Null when nobody can
+    /// tell.
+    /// </summary>
+    public static IReadOnlyList<CilType>? OpenBehind(CilType type)
+    {
+        if (type.Kind is not (CilTypeKind.Named or CilTypeKind.Generic) || CodeTypes.IsStruct(type)) return null;
+        ClassesBelow classes = CilMethod.DefinitionOf(type, type.Assembly ?? type.Element!.Assembly!).Assembly.Classes;
+        if (!classes._open.TryGetValue(type, out CilType[]? known)) classes._open.Add(type, known = classes.FindOpen(type));
+        return known;
+    }
+
+    private readonly Dictionary<CilType, CilType[]?> _open = new(CodeLibrary.ByHome);
+
+    private CilType[]? FindOpen(CilType type)
+    {
+        (CodeAssembly Assembly, TypeDefinitionHandle Type) home = CilMethod.DefinitionOf(type, _assembly);
+        if (_assembly.IsMissing || CodeTypes.IsForOthers(type, isNetOne: false) || OpenOnes.Contains(home) || NamesA("TypeBuilder", "DispatchProxy")) return null;
+        if (home.Assembly.Metadata.GetTypeDefinition(home.Type).GetGenericParameters().Any(p => (home.Assembly.Metadata.GetGenericParameter(p).Attributes & GenericParameterAttributes.VarianceMask) != 0)) return null;
+        var found = new HashSet<CilType>(WaysOfPlain[home].Where(w => w.Above.Arguments.Zip(type.Arguments).All(static p => AnyClass.MayBeOne(p.First, p.Second))).Select(static w => w.Class), CodeLibrary.ByHome);
+        foreach (Way way in WaysOfGeneric[home])
+        {
+            var types = new Dictionary<string, CilType>();
+            if (way.Above.Arguments.Zip(type.Arguments).All(p => AnyClass.Matches(p.First, p.Second, types))) found.Add(_assembly.Types.GetGenericInstantiation(way.Class.Element!, [.. way.Class.Arguments.Select(o => types.GetValueOrDefault(o.Text, o))]));
+            else if (way.Above.Arguments.Zip(type.Arguments).All(static p => MayMatch(p.First, p.Second))) found.Add(way.Class);
+        }
+        return !_isWhole ? null : [.. found.OrderBy(static t => t.Text, StringComparer.Ordinal)];
+    }
+
     /// <summary>For a class and an interface, whether a class of this assembly has the interface that the class above it does not have, or not with the same types. Then the method of the one above can run for it.</summary>
     public bool AddsBelow((CodeAssembly, TypeDefinitionHandle) above, (CodeAssembly, TypeDefinitionHandle) added) => Added is not { } all || all.Contains((above, added));
 

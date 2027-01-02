@@ -20,7 +20,7 @@ internal sealed partial class RealMemory
     /// <summary>Whether the system is asked. It does then what the code says, so this is for methods that are known.</summary>
     public bool AsksSystem { get; init; }
 
-    private const string NameInDirectory = "DirectoryEntry.GetName", Functions = "SystemNative_";
+    private const string NameInDirectory = "DirectoryEntry.GetName", Functions = "SystemNative_", OfCultures = "GlobalizationNative_";
 
     /// <summary>A call of a function, from its name to the end of what it writes.</summary>
     private sealed class SystemCall(string function)
@@ -43,7 +43,20 @@ internal sealed partial class RealMemory
 
     private int _error;
 
-    private static readonly nint s_system = NativeLibrary.Load(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, OperatingSystem.IsMacOS() ? "libSystem.Native.dylib" : "libSystem.Native.so"));
+    private static readonly nint s_system = LibraryOfDotnet("libSystem.Native");
+
+    /// <summary>The functions for cultures. They ask the ICU of the machine, which a program without cultures has not loaded.</summary>
+    private static readonly Lazy<nint> s_cultures = new(static () =>
+    {
+        nint library = LibraryOfDotnet("libSystem.Globalization.Native");
+        unsafe
+        {
+            if (((delegate* unmanaged<int>)NativeLibrary.GetExport(library, "GlobalizationNative_LoadICU"))() == 0) throw new NotSupportedException("a machine without ICU");
+        }
+        return library;
+    });
+
+    private static nint LibraryOfDotnet(string name) => NativeLibrary.Load(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, name + (OperatingSystem.IsMacOS() ? ".dylib" : ".so")));
 
     public void Told(object what, RunMemory memory)
     {
@@ -53,7 +66,7 @@ internal sealed partial class RealMemory
         {
             // A model asks for an answer when it needs it. The system does everything in its order.
             if (last is not null) Run(last);
-            _ofSystem.Add(new SystemCall(name.StartsWith(Functions, StringComparison.Ordinal) || name.Contains(NameInDirectory, StringComparison.Ordinal) ? name : ""));
+            _ofSystem.Add(new SystemCall(name.StartsWith(Functions, StringComparison.Ordinal) || name.StartsWith(OfCultures, StringComparison.Ordinal) || name.Contains(NameInDirectory, StringComparison.Ordinal) ? name : ""));
         }
         else if (last is { Written: null } && what is UInt128 number) last.Given.Add((ulong)number);
         else return;
@@ -77,9 +90,10 @@ internal sealed partial class RealMemory
         return !isName && question.EndsWith(Surroundings.OfFunction(call.Function)!.Asks, StringComparison.Ordinal) ? call.Result : null;
     }
 
-    /// <summary>The bytes of a cell behind a place, or null for a null address.</summary>
-    private static byte[]? BytesAt(RunMemory memory, ulong on, ulong cell, ulong offset)
-        => on == 0 ? null : memory.Find(on) is { } there && there.Cells[there.Place(cell)] is byte[] all ? all[(int)offset..] : throw new NotSupportedException("an address of which the run knows nothing");
+    /// <summary>The bytes of a cell behind a place, or null for a null address. .NET gives the address 1 for a text without characters, and nobody may read there.</summary>
+    private byte[]? BytesAt(RunMemory memory, ulong on, ulong cell, ulong offset)
+        => on == 0 ? null : _data.TryGetValue("the address 1", out ulong one) && one == on ? [] : memory.Find(on) is { } there && there.Cells[there.Place(cell)] is byte[] all ? all[(int)offset..]
+            : throw new NotSupportedException("an address of which the run knows nothing");
 
     private unsafe void Run(SystemCall call)
     {
@@ -98,8 +112,8 @@ internal sealed partial class RealMemory
         Surroundings.Entry entry = Surroundings.OfFunction(call.Function)!;
         // In the order of the parameters, an address is three numbers, and every other parameter is one.
         string[] kinds = Parameters(call.Function), uses = entry.Pointers.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (kinds.Length > 6) throw new NotSupportedException($"{call.Function} has too many parameters");
-        var given = new nint[6];
+        if (kinds.Length > 8) throw new NotSupportedException($"{call.Function} has too many parameters");
+        var given = new nint[8];
         var places = new (byte[]? Bytes, string Use, int Size)[kinds.Length];
         for (int i = 0, at = 0, next = 0; i < kinds.Length; i++)
         {
@@ -118,9 +132,10 @@ internal sealed partial class RealMemory
             next++;
             at += 3;
         }
-        var function = (delegate* unmanaged<nint, nint, nint, nint, nint, nint, nint>)NativeLibrary.GetExport(s_system, call.Function);
+        nint library = call.Function.StartsWith(OfCultures, StringComparison.Ordinal) ? s_cultures.Value : s_system;
+        var function = (delegate* unmanaged<nint, nint, nint, nint, nint, nint, nint, nint, nint>)NativeLibrary.GetExport(library, call.Function);
         Marshal.SetLastSystemError(0);
-        nint result = function(given[0], given[1], given[2], given[3], given[4], given[5]);
+        nint result = function(given[0], given[1], given[2], given[3], given[4], given[5], given[6], given[7]);
         _error = Marshal.GetLastSystemError();
         call.Result = result;
         for (int i = 0; i < kinds.Length; i++)
@@ -135,7 +150,7 @@ internal sealed partial class RealMemory
     }
 
     /// <summary>The system has the name of a file at an address of its own, and .NET makes a text of it.</summary>
-    private static unsafe void ReadName(SystemCall call)
+    private unsafe void ReadName(SystemCall call)
     {
         // The struct and the span: two places and a length.
         byte[] entry = BytesAt(call.Memory, call.Given[0], call.Given[1], call.Given[2])!;

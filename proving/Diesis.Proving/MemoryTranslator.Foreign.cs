@@ -29,8 +29,6 @@ internal sealed partial class MemoryTranslator
     {
         ("QCall", "ThreadNative_GetThreadState", 1) => static (MemoryTranslator t, MemoryCall _, MemoryState s, ref StepPlace? _) => Push(s, StackKind.Int32, t._values.Resize(t.Answer("what a thread does now", s), 32, signed: false)),
         ("QCall", "ExceptionNative_GetFrozenStackTrace", 2) => GiveTrace,
-        // What a debugger does then is not said anywhere.
-        ("QCall", "DebugDebugger_CustomNotification" or "DebugDebugger_Break", _) => SaysNothing,
         // What a thread is called and how it is treated stands in no object. The code asks for it each time.
         ("QCall", "ThreadNative_SetIsBackground" or "ThreadNative_InformThreadNameChange", _) => Nothing,
         // The new thread runs beside this one, and the condition says that it changes nothing that this one sees.

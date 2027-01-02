@@ -181,6 +181,7 @@ public sealed class UnknownCallTests : IDisposable
     [InlineData(nameof(SystemSamples.KeepsAllBesideTheClock))]
     [InlineData(nameof(SystemSamples.KeepsAllBesideAStopwatch))]
     [InlineData(nameof(SystemSamples.IsOnOneThread))]
+    [InlineData(nameof(SystemSamples.KeepsAllInALock))]
     public void The_clock_and_the_number_of_a_thread_are_asked_without_a_change(string name)
     {
         MethodInfo method = typeof(SystemSamples).GetMethod(name)!;

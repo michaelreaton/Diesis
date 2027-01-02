@@ -235,7 +235,7 @@ internal sealed class RealInputs(Random random, Assembly loaded)
         // Once more what is there already.
         if (there.Count > 0 && (depth > 4 || random.Next(3) == 0)) return there[random.Next(there.Count)];
         if (type == typeof(string)) return Keep(new string([.. Enumerable.Range(0, random.Next(5)).Select(_ => (char)(random.Next(6) == 0 ? random.Next(0x10000) : 'a' + random.Next(3)))]));
-        if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(type.GetElementType()!, random.Next(6), depth) : type.GetArrayRank() > 1 ? OfDimensions(type, depth) : null;
+        if (type.IsArray) return type.IsSZArray ? depth > 5 ? Array.CreateInstance(type.GetElementType()!, 0) : Elements(AlikeTo(type.GetElementType()!), random.Next(6), depth) : type.GetArrayRank() > 1 ? OfDimensions(type, depth) : null;
         if (depth > 5) return null;
         if (type == typeof(object)) return random.Next(3) switch { 0 => Number(typeof(int)), 1 => Object(typeof(string), depth + 1), _ => Object(typeof(int[]), depth + 1) };
         if (type == typeof(Array)) return Object(random.Next(5) switch { 0 => typeof(int[]), 1 => typeof(object[]), 2 => typeof(string[]), 3 => typeof(object[,]), _ => typeof(long[,]) }, depth);
@@ -291,6 +291,10 @@ internal sealed class RealInputs(Random random, Assembly loaded)
             if (made is not null && made.IsAssignableTo(type)) yield return made;
         }
     }
+
+    /// <summary>To .NET a <c>uint[]</c> is an <c>int[]</c> as well, and now and then one stands there.</summary>
+    private Type AlikeTo(Type element) => random.Next(6) != 0 ? element
+        : element == typeof(int) ? typeof(uint) : element == typeof(uint) ? typeof(int) : element == typeof(byte) ? typeof(sbyte) : element == typeof(long) ? typeof(ulong) : element;
 
     private readonly Dictionary<Type, MethodInfo[]> _calls = [];
 

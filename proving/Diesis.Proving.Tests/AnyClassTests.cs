@@ -195,18 +195,28 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         string[] known = [.. terms.Constants];
         IEnumerable<CilMethod> generic = MethodsOf(typeof(AnyClassSamples)).Select(m => AnyClass.Of(Declared(m), new CilType?[AnyClass.ParametersIn(Declared(m)).Count()]));
         const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(Declared);
-        var written = new CodeModels();
-        // To translate what these call of .NET would take a minute, as `GoesAnywhere` does, and would show no other words.
-        foreach (CilMethod method in generic.Concat(others).Where(static m => CallsOnlyItsAssembly(m, [m]))) written.AddInMemory(method);
-        Assert.True(written.Definitions.Count > 100, $"{written.Definitions.Count} definitions were written");
-        foreach (LeanDefinition definition in written.Definitions)
+        // What is opened in the library of the samples is a part of their program from then on, so these have one of their own.
+        string tests = typeof(OneMemorySamples).Assembly.Location;
+        using CodeLibrary library = CodeLibrary.Beside(tests, Path.GetDirectoryName(typeof(object).Assembly.Location));
+        CodeAssembly ofTests = library.Open(tests);
+        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(m => Declared(ofTests, m));
+        LeanDefinition[] written = [.. WrittenFor(generic), .. WrittenFor(others)];
+        Assert.True(written.Length > 100, $"{written.Length} definitions were written");
+        foreach (LeanDefinition definition in written)
         {
             terms.Of(definition.Type);
             terms.Of(definition.Value);
         }
         string[] missing = [.. terms.Constants.Except(known).Where(static n => !n.StartsWith(LeanNames.Models + ".", StringComparison.Ordinal))];
         Assert.Empty(missing);
+    }
+
+    /// <summary>What is written for some methods, but for those that call .NET. To translate that as well would take a minute, as for <c>GoesAnywhere</c>, and would show no other words.</summary>
+    private static IReadOnlyList<LeanDefinition> WrittenFor(IEnumerable<CilMethod> methods)
+    {
+        var models = new CodeModels();
+        foreach (CilMethod method in methods.Where(static m => CallsOnlyItsAssembly(m, [m]))) models.AddInMemory(method);
+        return [.. models.Definitions];
     }
 
     private static bool CallsOnlyItsAssembly(CilMethod method, HashSet<CilMethod> seen)
@@ -295,15 +305,38 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
     [InlineData(nameof(AnyClassSamples.IsMarked))]
     public void What_nobody_knows_has_another_name_for_a_class_that_is_written_like_another_one(string name)
     {
+        string[][] unknown = [.. OfBothSmall(name).Select(UnknownIn)];
+        Assert.All(unknown, Assert.NotEmpty);
+        Assert.Empty(unknown[0].Intersect(unknown[1]));
+    }
+
+    /// <summary>Of <c>new T()</c> it is known what it makes, and the two models have to make objects of two classes.</summary>
+    [Fact]
+    public void A_class_that_is_written_like_another_one_has_objects_of_its_own()
+    {
+        CilMethod[] both = OfBothSmall(nameof(AnyClassSamples.Create));
+        Assert.All(both, static m => Assert.Empty(UnknownIn(m)));
+        string[] names = [.. both.Select(m => _library.NameOf(m.TypeArguments[0])!)];
+        Assert.Equal(2, names.Distinct().Count());
+        for (int i = 0; i < 2; i++)
+        {
+            var models = new CodeModels();
+            models.AddInMemory(both[i]);
+            string text = models.Write();
+            Assert.Contains($"addObject \"{names[i]}\"", text, StringComparison.Ordinal);
+            Assert.DoesNotContain($"addObject \"{names[1 - i]}\"", text, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>A method for a class of the samples, and for one of another assembly with the same name.</summary>
+    private CilMethod[] OfBothSmall(string name)
+    {
         var world = new RealMemory(_library, _loaded);
         CilMethod declared = Declared(typeof(AnyClassSamples).GetMethod(name)!);
-        string[] first = UnknownIn(typeof(AnyClassSamples.Small)), second = UnknownIn(madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small)));
-        Assert.NotEmpty(first);
-        Assert.NotEmpty(second);
-        Assert.Empty(first.Intersect(second));
-
-        string[] UnknownIn(Type type) => [.. CodeModels.InMemoryCallsOf(ModelOf(AnyClass.Of(declared, [world.TypeOf(type)]))).Select(static c => c.Unknown).OfType<string>()];
+        return [.. ((Type[])[typeof(AnyClassSamples.Small), madeUp.Types.Single(static t => t.Name == nameof(AnyClassSamples.Small))]).Select(t => AnyClass.Of(declared, [world.TypeOf(t)])!)];
     }
+
+    private static string[] UnknownIn(CilMethod method) => [.. CodeModels.InMemoryCallsOf(ModelOf(method)).Select(static c => c.Unknown).OfType<string>()];
 
     /// <summary>What a method calls <c>T</c> can be a list of what its caller calls <c>T</c>. So the condition speaks of each class.</summary>
     [Fact]
@@ -403,8 +436,10 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         }
     }
 
-    private CilMethod Declared(MethodBase method)
-        => CilMethod.OfType(madeUp.Samples, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+    private CilMethod Declared(MethodBase method) => Declared(madeUp.Samples, method);
+
+    private static CilMethod Declared(CodeAssembly assembly, MethodBase method)
+        => CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     private static MethodModel ModelOf(CilMethod method)
     {

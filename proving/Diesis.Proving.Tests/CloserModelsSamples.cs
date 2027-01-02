@@ -30,6 +30,13 @@ internal static class CloserModelsReceivers
         return list.Count;
     }
 
+    public static int CountOld(System.Collections.ICollection all)
+    {
+        int count = 0;
+        for (int i = 0; i < 2; i++) count += all.Count;
+        return count;
+    }
+
     public static int Sum(IEnumerable<int> all)
     {
         int sum = 0;
@@ -74,6 +81,9 @@ internal static class CloserModelsSamples
 
     public static string? Shortest(string[] all) => CloserModelsReceivers.Largest(all, new Backwards(new ByLength()));
 
+    /// <summary>Both are arrays, and only one of them is an <c>int[]</c>.</summary>
+    public static int CountOfEither(bool isFlat, int[] flat, int[,] table) => CloserModelsReceivers.CountOld(isFlat ? flat : table);
+
     public static int Even(int[] all) => CloserModelsReceivers.Count(all, static n => n % 2 == 0);
 
     public static int Above(int[] all, int least) => CloserModelsReceivers.Count(all, n => n > least);
@@ -106,6 +116,8 @@ internal static class CloserModelsSamples
         if (which == 1) all = new string?[1];
         if (which == 2) all = new Sound?[2];
         if (which == 3) all = new List<object?> { given, which };
+        // The one that puts it there asks for no such class by itself.
+        if (which == 4) all = new System.Collections.ObjectModel.Collection<object?> { given, which };
         return CloserModelsReceivers.PutEverywhere(all, given);
     }
 }

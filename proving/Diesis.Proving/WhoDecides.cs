@@ -22,7 +22,7 @@ internal enum Decider
     /// <summary>The code that is there. It says more than the model.</summary>
     Code,
 
-    /// <summary>It is a certain method, and the call is named after it, or the object comes from such a call. Whether that one only looks at the surroundings of the program, as at a clock, is not asked here.</summary>
+    /// <summary>It is a certain method, and the call is named after it, or the object comes from such a call. See <see cref="OpenCall.IsAsked"/>.</summary>
     Name,
 }
 
@@ -33,6 +33,9 @@ internal sealed record OpenCall(MemoryCallStep Call, Decider Who, string? Why)
 {
     /// <summary>For <see cref="Decider.Name"/>, the names of the calls after which it is named or that gave it its object.</summary>
     public IReadOnlyList<string> Names { get; init; } = [];
+
+    /// <summary>Whether all these calls only ask the surroundings of the program, as a clock does, or run code of a library whose file is not there. No code that is there decides then, and no caller.</summary>
+    public bool IsAsked { get; init; }
 }
 
 /// <summary>
@@ -80,6 +83,9 @@ internal sealed partial class WhoDecides
         /// <summary>The object that the method was given for a parameter, whoever calls it.</summary>
         public int? Parameter { get; init; }
 
+        /// <summary>For such an object, what the code knows of its class. See <see cref="ModelNotes.Seen"/>.</summary>
+        public (CilType Type, bool IsExactly)? Seen { get; init; }
+
         /// <summary>For an object that is made in one place of the code, its class, and for a delegate the method that it calls.</summary>
         public (CilType Type, CilMethod? Runs)[] Classes { get; init; } = [];
 
@@ -109,6 +115,9 @@ internal sealed partial class WhoDecides
         /// <summary>Whether it is known only by the type behind which it stands. Then nobody knows who has made it.</summary>
         public bool IsByType { get; init; }
 
+        /// <summary>The calls that made it, when it is known that it was one of these.</summary>
+        public ClassesGiven.Maker[] Makers { get; init; } = [];
+
         /// <summary>For an array that stood in a field, this one.</summary>
         public FieldOfArray? StoodIn { get; init; }
 
@@ -120,11 +129,11 @@ internal sealed partial class WhoDecides
     }
 
     /// <summary>A field of a type with what stands for its type parameters, and whose the object with the field is.</summary>
-    private sealed record FieldOfArray(CodeAssembly Assembly, FieldDefinitionHandle Field, CilType Owner, Holder Holder, bool IsByNet, bool IsByType)
+    private sealed record FieldOfArray(CodeAssembly Assembly, FieldDefinitionHandle Field, CilType Owner, Holder Holder, bool IsByNet, ClassesGiven.Maker[] Makers)
     {
-        public bool Equals(FieldOfArray? other) => other is not null && Assembly == other.Assembly && Field == other.Field && Owner.Text == other.Owner.Text && (Holder, IsByNet, IsByType) == (other.Holder, other.IsByNet, other.IsByType);
+        public bool Equals(FieldOfArray? other) => other is not null && Assembly == other.Assembly && Field == other.Field && Owner.Text == other.Owner.Text && (Holder, IsByNet) == (other.Holder, other.IsByNet) && Makers.AsSpan().SequenceEqual(other.Makers);
 
-        public override int GetHashCode() => HashCode.Combine(Assembly, Field, Owner.Text, Holder, IsByNet, IsByType);
+        public override int GetHashCode() => HashCode.Combine(Assembly, Field, Owner.Text, Holder, IsByNet, Makers.Length);
     }
 
     private static readonly Thing s_outside = new() { IsOutside = true }, s_anyNumber = new() { Id = 1 };
@@ -146,12 +155,13 @@ internal sealed partial class WhoDecides
     private IEnumerable<Thing> Known(Thing one)
     {
         if (one is not { IsOutside: true, Behind: { IsPlace: false } type } || CodeTypes.IsOfCallers(type)) return [one];
-        if (type.Kind == CilTypeKind.Array) return MemoryTranslator.IsSealed(type) ? [Theirs(type)] : [Theirs(type), Lost($"another array behind {type.Text}")];
+        if (type.IsAnyArray) return [Theirs(type)];
         IReadOnlyList<CilType>? all = MemoryTranslator.IsSealed(type) ? [type] : ClassesBelow.AllBehind(type);
         return all is null ? [Lost($"the classes below {type.Text}, which only its own library has")] : all.Select(Theirs);
-
-        Thing Theirs(CilType its) => Once(("theirs", its.Text), () => new Thing { IsObject = true, IsShared = true, Classes = [(its, null)], HoldsTheirs = true, HasOnlyTheirs = true });
     }
+
+    /// <summary>An object from outside of a class that is known.</summary>
+    private Thing Theirs(CilType its) => Once(("theirs", its.Text), () => new Thing { IsObject = true, IsShared = true, Classes = [(its, null)], HoldsTheirs = true, HasOnlyTheirs = true, IsByType = its.IsAnyArray });
 
     private Thing Once(object key, Func<Thing> make)
     {
@@ -172,11 +182,12 @@ internal sealed partial class WhoDecides
     /// <param name="isByNet">Whether code of .NET has made it.</param>
     /// <param name="isByType">Whether only its type is known.</param>
     /// <param name="stoodIn">The field from which it is.</param>
-    private Thing Elsewhere(CilType type, CilMethod? runs = null, CilType? @for = null, bool isByNet = false, bool isByType = false, FieldOfArray? stoodIn = null)
+    /// <param name="makers">The calls that can have made it. None when that is not known.</param>
+    private Thing Elsewhere(CilType type, CilMethod? runs = null, CilType? @for = null, bool isByNet = false, bool isByType = false, FieldOfArray? stoodIn = null, params ClassesGiven.Maker[] makers)
     {
         if (type.Kind != CilTypeKind.Array) stoodIn = null;
         bool isTheirs = @for is not null && IsOfParameters(@for) && @for.Kind == type.Kind && (type.Kind == CilTypeKind.Array || @for.Element?.Text == type.Element?.Text), isOnly = isTheirs && HasOnlyParameters(@for!);
-        return Once(("elsewhere", type.Text, runs, isTheirs, isOnly, isByNet, isByType, stoodIn), () => new Thing { IsObject = true, IsShared = true, Classes = [(type, runs)], HoldsTheirs = isTheirs, HasOnlyTheirs = isOnly, IsByNet = isByNet, IsByType = isByType, StoodIn = stoodIn });
+        return Once(("elsewhere", type.Text, runs, isTheirs, isOnly, isByNet, (isByType, stoodIn, string.Join("; ", makers.AsEnumerable()))), () => new Thing { IsObject = true, IsShared = true, Classes = [(type, runs)], HoldsTheirs = isTheirs, HasOnlyTheirs = isOnly, IsByNet = isByNet, IsByType = isByType, StoodIn = stoodIn, Makers = makers });
     }
 
     // ---- places ---------------------------------------------------------------------------
@@ -357,17 +368,22 @@ internal sealed partial class WhoDecides
         }
         _now = null;
         var found = new Dictionary<MemoryCallStep, OpenCall>();
+        var byCode = new HashSet<MemoryCallStep>();
         foreach (Instance one in _instances.Values)
         {
             foreach (MemoryCallStep call in one.Summary.Calls)
             {
                 if (call.Unknown is null) continue;
                 OpenCall its = Judged(one, call);
+                if (its.Who == Decider.Code) byCode.Add(call);
                 // Called with other types, it can be somebody else. What the code shows counts more than what the caller decides.
                 found[call] = !found.TryGetValue(call, out OpenCall? before) ? its : (its.Who > before.Who ? its : before) with { Names = [.. before.Names.Union(its.Names)] };
             }
         }
-        return new Answer([.. open.Select(c => found.GetValueOrDefault(c) ?? new OpenCall(c, Decider.Nobody, null))], _isCloser ? Arriving() : Answer.Nothing.Arriving);
+        HashSet<string> asked = [CultureOfUser, .. open.Where(static c => c.Asks is not null).Select(static c => NameOf(c))];
+        return new Answer([.. open.Select(c => found.TryGetValue(c, out OpenCall? its) ? its with { IsAsked = IsAsked(its) } : new OpenCall(c, Decider.Nobody, null))], _isCloser ? Arriving() : Answer.Nothing.Arriving);
+
+        bool IsAsked(OpenCall its) => its.Who == Decider.Name && !byCode.Contains(its.Call) && its.Names.All(n => asked.Contains(n) || n.EndsWith(NotThere, StringComparison.Ordinal));
     }
 
     private Instance Reached(CilMethod method, Dictionary<string, CilType> types)
@@ -439,7 +455,12 @@ internal sealed partial class WhoDecides
                 LookAtValue(node.In!, (ModelValue)node.Of!, node.Leaf, found);
                 break;
             case NodeKind.Returned:
-                foreach (ModelSummary.Used one in node.In!.Summary.Returned) Collect(node.In, one.Value, node.Leaf, found, one.Memory);
+                foreach (ModelSummary.Used one in node.In!.Summary.Returned)
+                {
+                    var what = new ThingSet(_all);
+                    Collect(node.In, one.Value, node.Leaf, what, one.Memory);
+                    found.UnionWith(AsSeen(node.In, what, one.Place!, one.Value));
+                }
                 break;
             case NodeKind.Thrown:
                 foreach (ModelSummary.Used one in node.In!.Summary.Thrown) Collect(node.In, one.Value, 0, found, one.Memory);
@@ -486,7 +507,7 @@ internal sealed partial class WhoDecides
             {
                 foreach (Thing one in Ask(new Node(kind, way.Called, null, 0, leaf)).ToArray())
                 {
-                    if (one.Parameter is { } index) found.UnionWith(Given(@in, call, way, index));
+                    if (one.Parameter is { } index) found.UnionWith(Given(@in, call, way, index).SelectMany(t => AsSeen(t, one.Seen)));
                     else found.Add(one);
                 }
             }
@@ -494,8 +515,14 @@ internal sealed partial class WhoDecides
         }
         foreach (Thing one in Ask(new Node(kind, Called(@in, call), null, 0, leaf)).ToArray())
         {
-            if (one.Parameter is { } index) Collect(@in, call.Arguments[index], 0, found, call.Arguments[0]);
-            else found.Add(one);
+            if (one.Parameter is not { } index)
+            {
+                found.Add(one);
+                continue;
+            }
+            var given = new ThingSet(_all);
+            Collect(@in, call.Arguments[index], 0, given, call.Arguments[0]);
+            found.UnionWith(AsSeen(@in, given, call, call.Arguments[index]).SelectMany(t => AsSeen(t, one.Seen)));
         }
     }
 
@@ -575,14 +602,14 @@ internal sealed partial class WhoDecides
                 found.Add(Once(("statics", owner), () => new Thing { IsObject = true, IsShared = true, IsStatics = true, StaticsOf = @in.Summary.Model.Notes!.Types.TryGetValue(value.Arguments[0], out CilType? of) ? Put(of, @in) : null }));
                 return;
             case "onceSet":
-                FromOthers(@in, value, Holder.Statics, found);
+                foreach (MemoryAccess by in @in.Summary.Model.Notes!.AccessesOf(value)) FromOthers(@in, value, by, Holder.Statics, found);
                 return;
             case "literal" or "givenText" or "madeText" or "emptyText" or "numberText" or "keptNumber" or "enumText" or "keptName":
                 found.Add(Elsewhere(Text));
                 return;
             case "currentCulture":
                 // Somebody can have a class of their own for it.
-                found.Add(Named("System.Globalization.CultureInfo.get_CurrentCulture"));
+                found.Add(Named(CultureOfUser));
                 return;
             case "numbersOf" or "currentNumbers" or "invariantNumbers":
                 found.Add(Elsewhere(OfNet("System.Globalization.NumberFormatInfo")));
@@ -682,48 +709,85 @@ internal sealed partial class WhoDecides
         Thing[] parameters = [.. found.Where(static t => t.Parameter is not null)];
         if (parameters.Length == 0) return found;
         ThingSet all = found.Without(SetOf(parameters));
-        foreach (Thing one in parameters) all.UnionWith(Ask(new Node(NodeKind.Parameter, @in, null, one.Parameter!.Value)));
+        foreach (Thing one in parameters)
+        {
+            ThingSet its = Ask(new Node(NodeKind.Parameter, @in, null, one.Parameter!.Value));
+            if (one.Seen is null) all.UnionWith(its);
+            else all.UnionWith(its.SelectMany(t => AsSeen(t, one.Seen)));
+        }
         return all;
     }
+
+    /// <summary>What an object can be that a call is given.</summary>
+    private ThingSet Handed(Instance @in, MemoryCallStep call, int argument) => AsSeen(@in, Things(@in, call.Arguments[0], call.Arguments[argument]), call, call.Arguments[argument]);
+
+    /// <summary>What an object can be where the code hands it on, when it knows something of its class there. A caller does not decide what an object of a class does that is known.</summary>
+    private ThingSet AsSeen(Instance @in, ThingSet things, object place, ModelValue value)
+    {
+        if (!things.Any(static t => t.IsOutside || t.Parameter is not null) || !@in.Summary.Model.Notes!.Seen.TryGetValue((place, value), out (CilType Type, bool IsExactly) seen)) return things;
+        CilType type = Put(seen.Type, @in);
+        return type.Kind == CilTypeKind.AnyClass ? things : SetOf(things.SelectMany(one => AsSeen(one, (type, seen.IsExactly))));
+    }
+
+    private IEnumerable<Thing> AsSeen(Thing one, (CilType Type, bool IsExactly)? seen)
+        => seen is not { } its ? [one]
+            : one.Parameter is { } index ? [one.Seen is null ? Once((index, its.Type.Text, its.IsExactly), () => new Thing { Parameter = index, Seen = its }) : one]
+            : one.IsOutside && its.IsExactly ? [Theirs(its.Type)] : Known(one, its.Type);
 
     // ---- what stands in objects -----------------------------------------------------------
 
     private void Read(Instance @in, ModelValue value, int leaf, ThingSet found)
     {
-        CilType? owner = @in.Summary.Model.Notes!.Fields.TryGetValue(value, out (CodeAssembly, FieldDefinitionHandle, CilType Owner) field) ? Put(field.Owner, @in) : null;
         ThingSet? cells = null, inHands = null;
-        foreach (Thing on in Things(@in, value.Arguments[0], value.Arguments[1]).SelectMany(t => WithType(t, owner)))
+        foreach (MemoryAccess by in @in.Summary.Model.Notes!.AccessesOf(value))
         {
-            if (on.IsOutside) FromOthers(@in, value, Holder.Outside, found, on);
-            else if (on.IsUnclear) found.Add(on);
-            else if (!on.IsObject)
+            CilType? owner = by.Owner is { } type ? Put(type, @in) : null;
+            foreach (Thing on in Things(@in, value.Arguments[0], value.Arguments[1]).SelectMany(t => WithType(t, owner is { IsAnyArray: false } ? owner : null)))
             {
-                // Nobody reads from null.
-                if (on.Number != 0) found.Add(Lost("what stands at a number"));
-            }
-            else
-            {
-                if (owner is not null && !CodeTypes.IsStruct(owner) && on.Classes.Length > 0 && !on.Classes.Any(c => MayBe(c.Type, owner))) continue;
-                Holder holder = on.IsStatics ? Holder.Statics : on.HasOnlyTheirs ? Holder.Outside : on.HoldsTheirs ? Holder.OfOutside : Holder.Code;
-                bool isInHands = (inHands ??= Ask(new Node(NodeKind.InHands))).Contains(on);
-                foreach (Thing cell in cells ??= Things(@in, value.Arguments[0], value.Arguments[2]))
+                if (!CanBeIn(on, owner)) continue;
+                if (on.IsOutside) FromOthers(@in, value, by, Holder.Outside, found, on);
+                else if (on.IsUnclear) found.Add(on);
+                else if (!on.IsObject)
                 {
-                    // A place that came from somewhere else. The class of the object says which field it is.
-                    FieldOf? at = owner is null ? FieldIn(on, cell) : null;
-                    if (on.IsShared) FromOthers(@in, value, holder, found, on, at);
-                    if (isInHands) FromOthers(@in, value, Holder.Outside, found, on, at);
-                    if (CellOf(cell) is not AnyCell and var number)
-                    {
-                        found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, number, leaf)));
-                        found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, AnyCell, leaf)));
-                    }
-                    else found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, AllCells, leaf)));
+                    // Nobody reads from null.
+                    if (on.Number != 0) found.Add(Lost("what stands at a number"));
                 }
-                if (on.Blank is { } blank) found.Add(blank);
+                else
+                {
+                    Holder holder = on.IsStatics ? Holder.Statics : on.HasOnlyTheirs ? Holder.Outside : on.HoldsTheirs ? Holder.OfOutside : Holder.Code;
+                    bool isInHands = (inHands ??= Ask(new Node(NodeKind.InHands))).Contains(on);
+                    foreach (Thing cell in cells ??= Things(@in, value.Arguments[0], value.Arguments[2]))
+                    {
+                        // A place that came from somewhere else. The class of the object says which field it is.
+                        FieldOf? at = by.Field is null ? FieldIn(on, cell) : null;
+                        if (on.IsShared) FromOthers(@in, value, by, holder, found, on, at);
+                        if (isInHands) FromOthers(@in, value, by, Holder.Outside, found, on, at);
+                        if (CellOf(cell) is not AnyCell and var number)
+                        {
+                            found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, number, leaf)));
+                            found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, AnyCell, leaf)));
+                        }
+                        else found.UnionWith(Ask(new Node(NodeKind.Cell, null, on, AllCells, leaf)));
+                    }
+                    if (on.Blank is { } blank) found.Add(blank);
+                }
             }
         }
         // What is written to where nobody knows can stand in each of them.
         if (cells is not null) found.UnionWith(Ask(new Node(NodeKind.Everywhere)));
+    }
+
+    /// <summary>
+    /// Whether an instruction can read from an object, or write to it, when it does that in a field of a type or in an element of an array. Objects of several classes can come to where the code asks for the class of each, and the value has one name
+    /// for all of them.
+    /// </summary>
+    /// <param name="on">The object.</param>
+    /// <param name="owner">The type with the field, or any array. Null when nobody knows it.</param>
+    private bool CanBeIn(Thing on, CilType? owner)
+    {
+        if (owner is null || CodeTypes.IsStruct(owner)) return true;
+        if (on.IsOutside) return on.Behind is not { IsPlace: false } behind || (owner.IsAnyArray ? behind.IsAnyArray || MemoryTranslator.CanBeInterface(behind) || MayBe(owner, behind) : MayMeet(behind, owner));
+        return !on.IsObject || on.Classes.Length == 0 || on.Classes.Any(c => owner.IsAnyArray ? c.Type.IsAnyArray : MayBe(c.Type, owner));
     }
 
     /// <param name="Assembly">Where the field is declared.</param>
@@ -779,7 +843,7 @@ internal sealed partial class WhoDecides
 
     /// <summary>What an object can be that stands behind a type at a call.</summary>
     private IEnumerable<Thing> Known(Thing one, CilType? type)
-        => WithType(one, type).SelectMany(t => Known(t is { IsOutside: true } && type is { IsPlace: false } && !CodeTypes.IsOfCallers(type) && (t.Behind is null || CodeTypes.IsOfCallers(t.Behind)) ? Outside(type) : t));
+        => WithType(one, type).Where(t => t is not { IsOutside: true, Behind: { IsPlace: false } behind } || type is null || MayMeet(behind, type)).SelectMany(t => Known(t is { IsOutside: true } && type is { IsPlace: false } && !CodeTypes.IsOfCallers(type) && (t.Behind is null || CodeTypes.IsOfCallers(t.Behind)) ? Outside(type) : t));
 
     private bool MayBe(CilType type, CilType above)
     {
@@ -800,6 +864,11 @@ internal sealed partial class WhoDecides
         }
     }
 
+    /// <summary>Whether one object can stand behind two types. None is of two classes of which neither is derived from the other, and no array is of any class but <c>Array</c> and <c>object</c>.</summary>
+    private bool MayMeet(CilType one, CilType other)
+        => one.IsAnyArray ? MayBe(one, other) : other.IsAnyArray ? MayBe(other, one)
+            : MemoryTranslator.CanBeInterface(one) || MemoryTranslator.CanBeInterface(other) || MayBe(one, other) || MayBe(other, one);
+
     private static long CellOf(Thing number) => number.Number is { } cell and < int.MaxValue ? (long)cell : AnyCell;
 
     /// <summary>Whose an object is that was there before the method began.</summary>
@@ -818,16 +887,16 @@ internal sealed partial class WhoDecides
         Code,
     }
 
-    private readonly Dictionary<(Instance In, ModelValue Value, Holder Holder, Thing? On, FieldOf? At), Thing[]> _fromOthers = [];
+    private readonly Dictionary<(Instance In, ModelValue Value, MemoryAccess By, Holder Holder, Thing? On, FieldOf? At), Thing[]> _fromOthers = [];
 
     /// <summary>The same, which is found out once.</summary>
-    private void FromOthers(Instance @in, ModelValue value, Holder holder, ThingSet found, Thing? on = null, FieldOf? at = null)
+    private void FromOthers(Instance @in, ModelValue value, MemoryAccess by, Holder holder, ThingSet found, Thing? on = null, FieldOf? at = null)
     {
-        if (!_fromOthers.TryGetValue((@in, value, holder, on, at), out Thing[]? known))
+        if (!_fromOthers.TryGetValue((@in, value, by, holder, on, at), out Thing[]? known))
         {
             var all = new ThingSet(_all);
-            FindFromOthers(@in, value, holder, all, on, at);
-            _fromOthers.Add((@in, value, holder, on, at), known = [.. all]);
+            FindFromOthers(@in, value, by, holder, all, on, at);
+            _fromOthers.Add((@in, value, by, holder, on, at), known = [.. all]);
         }
         found.UnionWith(known);
     }
@@ -835,15 +904,17 @@ internal sealed partial class WhoDecides
     /// <summary>What others have put into an object.</summary>
     /// <param name="in">Who reads.</param>
     /// <param name="value">What is read.</param>
+    /// <param name="by">What the instruction says that reads it.</param>
     /// <param name="holder">Whose the object is.</param>
     /// <param name="found">Is given what it can be.</param>
     /// <param name="on">The object.</param>
     /// <param name="at">The field, when the code that reads does not name it and the object says which one it is.</param>
-    private void FindFromOthers(Instance @in, ModelValue value, Holder holder, ThingSet found, Thing? on, FieldOf? at)
+    private void FindFromOthers(Instance @in, ModelValue value, MemoryAccess by, Holder holder, ThingSet found, Thing? on, FieldOf? at)
     {
         bool isByNet = on?.IsByNet == true;
         ModelNotes notes = @in.Summary.Model.Notes!;
-        bool isField = notes.Fields.TryGetValue(value, out (CodeAssembly Assembly, FieldDefinitionHandle Field, CilType Owner) field);
+        bool isField = by.Field is not null;
+        (CodeAssembly Assembly, FieldDefinitionHandle Field, CilType Owner) field = by.Field is var (home, handle) ? (home, handle, by.Owner!) : default;
         // The class of an object has no type parameters of this method in it.
         Instance? terms = @in;
         if (!isField && at is { } place && !notes.Classes.ContainsKey(value)) (isField, field, terms) = (true, (place.Assembly, place.Field, place.Owner), null);
@@ -851,14 +922,15 @@ internal sealed partial class WhoDecides
         CilType? declared = isField ? field.Assembly.Metadata.GetFieldDefinition(field.Field).DecodeSignature(field.Assembly.Types, CilContext.None) : null;
         bool isTheirs = holder is Holder.Outside or Holder.OfOutside;
         CilType? @for = isTheirs ? declared : null;
-        if (notes.Classes.TryGetValue(value, out ImmutableArray<CilType> classes))
+        if ((by.Classes ?? (notes.Classes.TryGetValue(value, out ImmutableArray<CilType> its) ? its : null)) is { } classes)
         {
-            AddAll(classes, notes.Codes.GetValueOrDefault(value, []), !isField || _library.ClassesGiven.In(field.Assembly, field.Field, field.Owner.Arguments).IsByNet, false);
+            // Who made these is known only when nobody else can have put one of the same class there.
+            AddAll(classes, by.Classes is not null ? by.Codes : notes.Codes.GetValueOrDefault(value, []), !isField || _library.ClassesGiven.In(field.Assembly, field.Field, field.Owner.Arguments).IsByNet, false, isField && StandsIn(field, holder, on, terms) is { Lost: null, IsOutside: false } all ? all : ClassesGiven.Answer.None, terms);
             return;
         }
         if (declared is null)
         {
-            if (holder == Holder.Outside) found.Add(Outside(ElementOf(on)));
+            if (holder == Holder.Outside) found.Add(Outside(by.Type is { } part && !part.Is(PrimitiveTypeCode.Object) ? Put(part, terms) : ElementOf(on)));
             else found.UnionWith(ElementsOf(on));
             return;
         }
@@ -870,45 +942,52 @@ internal sealed partial class WhoDecides
             return;
         }
         string name = $"{field.Assembly.NameOf(field.Assembly.Metadata.GetFieldDefinition(field.Field).GetDeclaringType())}.{field.Assembly.Metadata.GetString(field.Assembly.Metadata.GetFieldDefinition(field.Field).Name)}";
-        ClassesGiven.Answer answer = PutThere(holder, isByNet, on?.IsByType == true, isHeld => _library.Origins.In(field.Assembly, field.Field, field.Owner.Arguments, isHeld));
+        ClassesGiven.Answer answer = StandsIn(field, holder, on, terms);
         // Whoever has made the object could put in it what they like. That some code there makes one with an object of its own does not take the choice from them.
         if (answer.IsChoice && holder == Holder.Outside)
         {
             found.Add(Outside(actual));
             return;
         }
-        AddAll(answer.Classes, answer.Codes, answer.IsByNet, answer.IsByType);
+        AddAll(answer.Classes, answer.Codes, answer.IsByNet, answer.IsByType, answer, null);
         if (answer.Lost is { } lost) found.Add(Lost($"{name}, from {lost}"));
-        if (answer.IsOutside) found.Add(IsFromTheirs(holder, isByNet) ? Outside(actual) : Lost($"{name} of an object that other code has made"));
+        if (answer.IsOutside) found.Add(MakersOf(holder, on).Length > 0 || IsFromTheirs(holder, isByNet, field.Assembly) ? Outside(actual) : Lost($"{name} of an object that other code has made"));
 
-        void AddAll(ImmutableArray<CilType> classes, ImmutableArray<CilMethod> codes, bool areByNet, bool areByType)
+        void AddAll(ImmutableArray<CilType> classes, ImmutableArray<CilMethod> codes, bool areByNet, bool areByType, ClassesGiven.Answer made, Instance? ofClasses)
         {
-            FieldOfArray? @from = isField && !areByType ? new FieldOfArray(field.Assembly, field.Field, Put(field.Owner, terms), holder, isByNet || areByNet, on?.IsByType == true) : null;
+            FieldOfArray? @from = isField && !areByType ? new FieldOfArray(field.Assembly, field.Field, Put(field.Owner, terms), holder, isByNet || areByNet, MakersOf(holder, on)) : null;
             foreach (CilType type in classes)
             {
-                CilType its = Put(type, terms);
-                if (codes.Length == 0 || !CodeTypes.IsDelegate(its)) found.Add(Elsewhere(its, null, @for, isByNet || areByNet, areByType, @from));
-                else foreach (CilMethod code in codes) found.Add(Elsewhere(its, Put(code, terms), @for, isByNet || areByNet, areByType));
+                CilType its = Put(type, ofClasses);
+                // Where it is known who made the object, it is known as well whether that was code of .NET.
+                if (codes.Length == 0 || !CodeTypes.IsDelegate(its)) found.Add(Elsewhere(its, null, @for, (isByNet && MakersOf(holder, on).Length == 0) || areByNet, areByType, @from, areByType ? [] : [.. made.MakersOf(its)]));
+                else foreach (CilMethod code in codes) found.Add(Elsewhere(its, Put(code, ofClasses), @for, isByNet || areByNet, areByType));
             }
         }
     }
 
-    /// <summary>What stands in an object.</summary>
-    /// <param name="holder">Whose it is.</param>
-    /// <param name="isByNet">Whether code of .NET has made it.</param>
-    /// <param name="isByType">Whether it is known only by its type.</param>
-    /// <param name="ask">Asks for it, for an object that only code of the program has, or for any one.</param>
-    private static ClassesGiven.Answer PutThere(Holder holder, bool isByNet, bool isByType, Func<bool, ClassesGiven.Answer> ask)
+    /// <summary>The calls that can have made an object, so that only these are asked what they put into it. None when that is not known.</summary>
+    private static ClassesGiven.Maker[] MakersOf(Holder holder, Thing? on) => holder is Holder.Code or Holder.OfOutside ? on?.Makers ?? [] : [];
+
+    /// <summary>What stands in a field of an object, in the types of this program.</summary>
+    /// <param name="field">The field.</param>
+    /// <param name="holder">Whose the object is.</param>
+    /// <param name="on">The object.</param>
+    /// <param name="terms">The method in whose types the field is named.</param>
+    private ClassesGiven.Answer StandsIn((CodeAssembly Assembly, FieldDefinitionHandle Field, CilType Owner) field, Holder holder, Thing? on, Instance? terms)
     {
-        // An object that only code of the program has can have something from outside in it when this code puts it there.
-        bool isHeld = holder is Holder.OfOutside or Holder.Code && !isByNet;
-        ClassesGiven.Answer answer = ask(isHeld);
-        // Where nobody knows who has the object, it can be each of the two.
-        return isHeld && isByType ? answer.Or(ask(false), int.MaxValue) : answer;
+        if (MakersOf(holder, on) is { Length: > 0 } makers) return ByAll(makers, maker => _library.Origins.In(field.Assembly, field.Field, Put(field.Owner, terms).Arguments, maker));
+        ClassesGiven.Answer answer = _library.Origins.In(field.Assembly, field.Field, field.Owner.Arguments);
+        return terms is null || terms.Types.Count == 0 ? answer : answer.With(t => Put(t, terms), m => Put(m, terms));
     }
 
-    /// <summary>Whether what a caller has put into an object came from outside. What came into one of .NET was the choice of the code there.</summary>
-    private static bool IsFromTheirs(Holder holder, bool isByNet) => holder != Holder.Code || !isByNet;
+    private static ClassesGiven.Answer ByAll(ClassesGiven.Maker[] makers, Func<ClassesGiven.Maker, ClassesGiven.Answer> ask) => makers.Aggregate(ClassesGiven.Answer.None, (all, one) => all.Or(ask(one), int.MaxValue));
+
+    /// <summary>
+    /// Whether what others have put into an object of which nobody knows who made it came from outside. What came into one that code of .NET has made was the choice of the code there, and of any object of a class of .NET other code of .NET can have
+    /// got hold.
+    /// </summary>
+    private static bool IsFromTheirs(Holder holder, bool isByNet, CodeAssembly assembly) => holder != Holder.Code || (!isByNet && !assembly.IsPartOfDotnet);
 
     /// <summary>The type of what stands in the elements of an array, or at a place. Null when nobody knows.</summary>
     private static CilType? ElementOf(Thing? of) => (of?.Behind ?? (of?.Classes is [var (only, _)] ? only : null)) is { } type && (type.Kind == CilTypeKind.Array || type.IsPlace) ? type.Element : null;
@@ -921,9 +1000,10 @@ internal sealed partial class WhoDecides
             if (element.Kind == CilTypeKind.AnyClass) return [s_outside];
             if (element.Kind == CilTypeKind.Primitive && CodeTypes.IsStruct(element)) return [];
             FieldOfArray? field = array.StoodIn;
-            ClassesGiven.Answer? answer = field is null ? _library.Origins.ByType(element) : PutThere(field.Holder, field.IsByNet, field.IsByType, isHeld => _library.Origins.InElementsOf(field.Assembly, field.Field, field.Owner.Arguments, isHeld));
+            ClassesGiven.Answer? answer = field is null ? _library.Origins.ByType(element)
+                : field.Makers.Length > 0 ? ByAll(field.Makers, maker => _library.Origins.InElementsOf(field.Assembly, field.Field, field.Owner.Arguments, maker)) : _library.Origins.InElementsOf(field.Assembly, field.Field, field.Owner.Arguments);
             if (answer is { IsChoice: true } && field is { Holder: Holder.Outside }) return [Outside(element)];
-            if (answer is { Lost: null } && (!answer.IsOutside || field is null || IsFromTheirs(field.Holder, field.IsByNet)))
+            if (answer is { Lost: null } && (!answer.IsOutside || field is null || field.Makers.Length > 0 || IsFromTheirs(field.Holder, field.IsByNet, field.Assembly)))
                 return [.. answer.Classes.SelectMany(c => (answer.Codes.Length == 0 || !CodeTypes.IsDelegate(c) ? [null] : answer.Codes.Select(static m => (CilMethod?)m)).Select(m => Elsewhere(c, m, isByNet: answer.IsByNet, isByType: answer.IsByType))), .. answer.IsOutside ? [Outside(element)] : Array.Empty<Thing>()];
         }
         return [Lost($"what stands in an object{(array is { Classes: [(var type, _)] } ? $" of {type.Text}" : "")} that other code has made")];
@@ -967,16 +1047,23 @@ internal sealed partial class WhoDecides
 
     private static bool IsNumber(ModelValue value) => value.Operation is ModelOperation.Literal or ModelOperation.CellNumber;
 
+    /// <summary>The objects to which a change can write.</summary>
+    private ThingSet Into(Instance @in, ModelValue change)
+    {
+        CilType?[] owners = [.. @in.Summary.Model.Notes!.AccessesOf(change).Select(b => b.Owner is { } type ? Put(type, @in) : null)];
+        return SetOf(Things(@in, change.Arguments[0], change.Arguments[1]).Where(t => Array.Exists(owners, o => CanBeIn(t, o))));
+    }
+
     private void Change(Instance @in, ModelValue change)
     {
         string name = ModelSummary.NameOf(change);
         switch (name)
         {
             case "writeObject" or "learnObject":
-                Put(Things(@in, change.Arguments[0], change.Arguments[1]), Things(@in, change.Arguments[0], change.Arguments[2]), 0, Things(@in, change.Arguments[0], change.Arguments[3]));
+                Put(Into(@in, change), Things(@in, change.Arguments[0], change.Arguments[2]), 0, AsSeen(@in, Things(@in, change.Arguments[0], change.Arguments[3]), change, change.Arguments[3]));
                 return;
             case "writePlace":
-                for (int leaf = 0; leaf < 3; leaf++) Put(Things(@in, change.Arguments[0], change.Arguments[1]), Things(@in, change.Arguments[0], change.Arguments[2]), leaf, Things(@in, change.Arguments[0], change.Arguments[3], leaf));
+                for (int leaf = 0; leaf < 3; leaf++) Put(Into(@in, change), Things(@in, change.Arguments[0], change.Arguments[2]), leaf, Things(@in, change.Arguments[0], change.Arguments[3], leaf));
                 return;
             case "copyCells":
             {
@@ -1049,7 +1136,7 @@ internal sealed partial class WhoDecides
         if (call.ForClass is { } only)
         {
             CilType type = Put(only, @in);
-            on = SetOf(Things(@in, call.Arguments[0], call.Arguments[self]).Where(t => t.IsOutside && t.Behind is { IsPlace: false } behind ? AnyClass.MayBeOne(type, behind) || MayBe(type, behind) : t.IsUnclear || (t.IsObject && (t.Classes.Length == 0 || t.Classes.Any(c => AnyClass.MayBeOne(c.Type, type))))));
+            on = SetOf(Things(@in, call.Arguments[0], call.Arguments[self]).Where(t => t.IsOutside && t.Behind is { IsPlace: false } behind ? AnyClass.MayBeOne(type, behind) || MayBe(type, behind) : t.IsUnclear || (t.IsObject && (t.Classes.Length == 0 || t.Classes.Any(c => AnyClass.MayBeOne(c.Type, type) || (c.Type.IsAnyArray && type.IsAnyArray))))));
             // No object of this class has come here yet. What stands behind another type can be none.
             if (on.IsEmpty) return;
         }
@@ -1058,7 +1145,7 @@ internal sealed partial class WhoDecides
             && Put(code, @in) is var its && !open.Any(o => !o.Asked!.Codes.Contains(code) || Things(@in, o.Arguments[0], o.Arguments[1 + o.Types.Count]).Any(t => t.IsUnclear || (t.IsObject && (t.Classes.Length == 0 || t.Classes.Any(c => c.Runs is null || c.Runs.Equals(its))))))) return;
         Instance called = Called(@in, call);
         for (int i = 1; i < call.Arguments.Count; i++)
-            if (call.Arguments[i].Type == ModelType.Bits64) Add(new Node(NodeKind.Parameter, called, null, i), i == self && on is not null ? on : Things(@in, call.Arguments[0], call.Arguments[i]));
+            if (call.Arguments[i].Type == ModelType.Bits64) Add(new Node(NodeKind.Parameter, called, null, i), i == self && on is not null ? on : Handed(@in, call, i));
     }
 
     /// <summary>Whether it is <c>new T()</c>, where whoever calls the method chooses the class.</summary>
@@ -1075,6 +1162,8 @@ internal sealed partial class WhoDecides
     private static string NameOf(MemoryCallStep call, CilType? of = null)
         => of is not null ? $"{of.Text}.{call.Method.Name}{NotThere}" : call.Method.Assembly.IsMissing ? call.Unknown + NotThere : call.Unknown!;
 
+    private const string CultureOfUser = "System.Globalization.CultureInfo.get_CurrentCulture";
+
     /// <summary>What the name of a method ends with that is in a library whose file is not there.</summary>
     public const string NotThere = ", whose file is not there";
 
@@ -1083,10 +1172,24 @@ internal sealed partial class WhoDecides
     {
         if (call.IsRest) return new Answerers(false, [], call.Unknown);
         if (IsNewOfAny(@in, call)) return new Answerers(true, [], null);
-        if (call is { Asked: null, IsByAddress: false }) return new Answerers(false, [NameOf(call)], null);
+        if (call is { Asked: null, IsByAddress: false, DecidedBy: null }) return new Answerers(false, [NameOf(call)], null);
         bool isOutside = false;
         string? other = null;
         var names = new SortedSet<string>(StringComparer.Ordinal);
+        if (call.DecidedBy is { } by)
+        {
+            foreach (Thing one in by.SelectMany(b => Handed(@in, call, b.Argument).SelectMany(t => Known(t, b.Type is null ? null : Put(b.Type, @in)))))
+            {
+                if (!IsOfClasses(one)) continue;
+                foreach ((CilType type, _) in one.Classes)
+                {
+                    if (MissingLibrary.Has(type)) names.Add(type.Text + NotThere);
+                    // The model does not ask for a class there. These have only what .NET writes numbers and dates with, and nothing of their own runs.
+                    else if (!MemoryTranslator.IsFormatOfNet(type)) Note($"an object of {type.Text}");
+                }
+            }
+            return new Answerers(isOutside, names, other);
+        }
         if (call.Asked is { } of && call.Method.IsStatic)
         {
             CilType type = Put(of.Type, @in);
@@ -1095,23 +1198,14 @@ internal sealed partial class WhoDecides
         }
         foreach (Thing one in Things(@in, call.Arguments[0], call.IsByAddress ? call.Arguments[^1] : call.Arguments[1 + call.Types.Count]).SelectMany(t => Known(t, call.Asked is { } behind ? Put(behind.Type, @in) : null)))
         {
-            if (one.IsOutside) isOutside = true;
-            else if (one.Named is { } name) names.Add(name);
-            else if (one.Lost is { } lost) Note(lost);
-            else if (!one.IsObject)
-            {
-                if (one.Number != 0) Note("a number in the place of an object");
-            }
-            else if (one.Classes.Length == 0) Note("an object without a class");
-            else if (call.Asked is not { } asked) Note("code at an address");
+            if (!IsOfClasses(one)) continue;
+            if (call.Asked is not { } asked) Note("code at an address");
             else
             {
                 foreach ((CilType type, CilMethod? runs) in one.Classes)
                 {
                     if (!MayBe(type, Put(asked.Type, @in))) continue;
-                    // Nobody has looked at the array itself, and one of a class below has another type.
-                    if (one.IsByType && type.Kind == CilTypeKind.Array && !MemoryTranslator.IsSealed(type)) Note($"another array behind {type.Text}");
-                    if ( IsAsked(@in, asked, type, runs) || (_isCloser && Next(@in, call, call.Method, type, runs) is { HasModel: true })) continue;
+                    if (IsAsked(@in, asked, type, runs) || (_isCloser && Next(@in, call, call.Method, type, runs) is { HasModel: true })) continue;
                     if (CodeTypes.IsDelegate(type))
                     {
                         Note(runs is null ? $"a {type.Text} of a method that nobody knows" : $"a {type.Text} that runs {runs.Display}");
@@ -1122,6 +1216,21 @@ internal sealed partial class WhoDecides
             }
         }
         return new Answerers(isOutside, names, other);
+
+        // Whether its class says who decides. Of any other one it is kept who does.
+        bool IsOfClasses(Thing one)
+        {
+            if (one.IsOutside) isOutside = true;
+            else if (one.Named is { } name) names.Add(name);
+            else if (one.Lost is { } lost) Note(lost);
+            else if (!one.IsObject)
+            {
+                if (one.Number != 0) Note("a number in the place of an object");
+            }
+            else if (one.Classes.Length == 0) Note("an object without a class");
+            else return true;
+            return false;
+        }
 
         void Note(string what)
         {
@@ -1159,7 +1268,9 @@ internal sealed partial class WhoDecides
     private static bool CanBeAsked(Instance @in, MemoryCallStep call) => call is { Unknown: not null, Asked: not null, IsRest: false, IsByAddress: false, Method.IsStatic: false } && !IsNewOfAny(@in, call);
 
     private static bool IsAsked(Instance @in, AskedFor asked, CilType type, CilMethod? runs)
-        => CodeTypes.IsDelegate(type) ? runs is not null && asked.Codes.Any(c => Put(c, @in).Equals(runs)) : asked.Classes.Any(c => CodeLibrary.IsOne(Put(c, @in), type));
+        // Who asks for an array asks for any one.
+        => type.IsAnyArray ? asked.Classes.Any(static c => c.IsAnyArray)
+            : CodeTypes.IsDelegate(type) ? runs is not null && asked.Codes.Any(c => Put(c, @in).Equals(runs)) : asked.Classes.Any(c => CodeLibrary.IsOne(Put(c, @in), type));
 
     private readonly Dictionary<(Instance In, object At, string Type, CilMethod? Runs), Question?> _next = [];
 
@@ -1213,7 +1324,7 @@ internal sealed partial class WhoDecides
     private IEnumerable<Thing> Given(Instance @in, MemoryCallStep call, Way way, int parameter)
     {
         int at = parameter - way.First;
-        return at < 0 ? [] : at >= way.Leaves ? Things(@in, call.Arguments[0], call.Arguments[2 + call.Types.Count + at - way.Leaves]) : at == 0 ? way.On : [NumberOf(0)];
+        return at < 0 ? [] : at >= way.Leaves ? Handed(@in, call, 2 + call.Types.Count + at - way.Leaves) : at == 0 ? way.On : [NumberOf(0)];
     }
 
     /// <summary>The objects that come to a call, each with what it can be.</summary>

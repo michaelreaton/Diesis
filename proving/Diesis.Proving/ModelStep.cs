@@ -174,6 +174,11 @@ internal sealed class MemoryCallStep(CilMethod method, ModelValue[] arguments, M
     /// <summary>For an unknown call of which the object decides what runs, what the code has asked for before. Null for any other call.</summary>
     public AskedFor? Asked { get; init; }
 
+    /// <summary>
+    /// For an unknown call of a method of .NET that only hands on to objects that it is given, which of <see cref="Arguments"/> these are, each with the type behind which it stands: they decide what it does, and not the method that it is named after. Null for any other call.
+    /// </summary>
+    public IReadOnlyList<(int Argument, CilType? Type)>? DecidedBy { get; init; }
+
     /// <summary>What the call is named in a model when nobody knows what it does. Null for one of a method that has a model.</summary>
     public string? Unknown { get; set; }
 

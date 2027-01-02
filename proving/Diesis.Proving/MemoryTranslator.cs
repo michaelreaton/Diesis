@@ -556,7 +556,46 @@ internal sealed partial class MemoryTranslator
 
     private readonly ModelNotes _notes = new();
 
-    private ModelValue Of(string function, params ModelValue[] arguments) => _values.Calculate(RealFunction.OfMemory(function), arguments);
+    private ModelValue Of(string function, params ModelValue[] arguments)
+    {
+        ModelValue value = _values.Calculate(RealFunction.OfMemory(function), arguments);
+        // An instruction can read or write the same, and say of it in which field it is.
+        if (function is "readObject" or "readPlace" or "writeObject" or "writePlace") _notes.Add(value, MemoryAccess.Unknown);
+        return value;
+    }
+
+    /// <summary>Reads or writes an object or a place where the instruction says it, and notes what it says.</summary>
+    /// <param name="function">What is done.</param>
+    /// <param name="layout">The type of all that the instruction reads or writes.</param>
+    /// <param name="leaf">Which part of it this is.</param>
+    /// <param name="arguments">The memory, where in it, and what is written.</param>
+    private ModelValue Noted(string function, MemoryLayout layout, int leaf, params ModelValue[] arguments)
+    {
+        ModelValue value = _values.Calculate(RealFunction.OfMemory(function), arguments);
+        _notes.Add(value, AccessBy(_now, layout, leaf));
+        return value;
+    }
+
+    private MemoryAccess AccessBy(CilInstruction instruction, MemoryLayout layout, int leaf)
+    {
+        switch (instruction.Operation)
+        {
+            case ILOpCode.Ldfld or ILOpCode.Stfld or ILOpCode.Ldsfld or ILOpCode.Stsfld:
+            {
+                (CilType owner, CodeAssembly assembly, FieldDefinitionHandle field, _) = FieldAt(instruction);
+                if (!layout.IsObject) return new MemoryAccess(owner, null, layout.Leaves[leaf].Kind == LeafKind.Object ? layout.TypeOf(leaf) : null);
+                ClassesGiven.Answer answer = assembly.Library.ClassesGiven.In(assembly, field, owner.Arguments);
+                return new MemoryAccess(owner, (assembly, field)) { Classes = answer.IsKnown ? answer.Classes : null, Codes = answer.IsKnown ? answer.Codes : [] };
+            }
+            case (>= ILOpCode.Ldelem_i1 and <= ILOpCode.Ldelem_ref) or ILOpCode.Ldelem or (>= ILOpCode.Stelem_i and <= ILOpCode.Stelem_ref) or ILOpCode.Stelem:
+                return new MemoryAccess(AnyArray);
+            default:
+                return MemoryAccess.Unknown;
+        }
+    }
+
+    /// <summary>Stands for an array of any type.</summary>
+    private CilType AnyArray => field ??= _method.Assembly.Types.GetSZArrayType(_method.Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object));
 
     private ModelValue Number(ulong number) => _values.Literal(64, number);
 
@@ -760,10 +799,10 @@ internal sealed partial class MemoryTranslator
             switch (leaf.Kind)
             {
                 case LeafKind.Object:
-                    leaves[i] = Of("readObject", memory, on, own);
+                    leaves[i] = Noted("readObject", layout, i, memory, on, own);
                     break;
                 case LeafKind.Place:
-                    ModelValue whole = Of("readPlace", memory, on, own);
+                    ModelValue whole = Noted("readPlace", layout, i, memory, on, own);
                     for (int k = 0; k < 3; k++) leaves[i + k] = _values.Part(whole, k);
                     i += 2;
                     break;
@@ -831,10 +870,10 @@ internal sealed partial class MemoryTranslator
             {
                 case LeafKind.Object:
                     if (on != state.Frame) AskForFinished(leaves[i]!, state);
-                    state.Memory = Of("writeObject", state.Memory, on, own, leaves[i]!);
+                    state.Memory = Noted("writeObject", layout, i, state.Memory, on, own, leaves[i]!);
                     break;
                 case LeafKind.Place:
-                    state.Memory = Of("writePlace", state.Memory, on, own, _values.Tuple([leaves[i]!, leaves[i + 1]!, leaves[i + 2]!])!);
+                    state.Memory = Noted("writePlace", layout, i, state.Memory, on, own, _values.Tuple([leaves[i]!, leaves[i + 1]!, leaves[i + 2]!])!);
                     i += 2;
                     break;
                 case LeafKind.Real:

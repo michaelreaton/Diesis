@@ -92,6 +92,10 @@ internal static partial class Surroundings
         ["SystemNative_LowLevelMonitor_Release"] = new(Effect.Nothing, LockOfSystem),
         ["SystemNative_LowLevelMonitor_Signal_Release"] = new(Effect.Nothing, LockOfSystem),
         ["CreateEventExW"] = new(Effect.Number, "where the system has a new event", "reads"),
+        ["CreateSemaphoreExW"] = new(Effect.Number, "where the system has a new counter of signals", "reads"),
+        ["ReleaseSemaphore"] = new(Effect.Number, "whether the system takes a signal", "one"),
+        ["DebugDebugger_CustomNotification"] = new(Effect.Anything, Debugger),
+        ["DebugDebugger_Break"] = new(Effect.Anything, Debugger),
         ["SetEvent"] = new(Effect.Number, "whether the system takes a signal"),
         ["ResetEvent"] = new(Effect.Number, "whether the system takes a signal back"),
         ["CloseHandle"] = new(Effect.Number, "whether the system takes a handle back"),
@@ -142,7 +146,7 @@ internal static partial class Surroundings
     private const string LockOfSystem = "a lock that only the code of the runtime has for a moment", Random = "random bytes", Events = "the runtime tells whoever listens what it does";
 
     /// <summary>The names of all these functions.</summary>
-    public static IEnumerable<string> Functions => [.. s_functions.Keys, .. s_system.Keys];
+    public static IEnumerable<string> Functions => [.. s_functions.Keys, .. s_system.Keys, .. s_cultures.Keys];
 
     /// <summary>Methods of .NET with code of which a model says only what they ask, by type and name.</summary>
     private static readonly FrozenDictionary<string, Entry> s_methods = new Dictionary<string, Entry>
@@ -153,6 +157,11 @@ internal static partial class Surroundings
         ["System.TimeZoneInfo.PopulateDisplayName"] = new(Effect.Text, NameOfZone),
         ["System.TimeZoneInfo.PopulateStandardDisplayName"] = new(Effect.Text, NameOfZone),
         ["System.TimeZoneInfo.PopulateDaylightDisplayName"] = new(Effect.Text, NameOfZone),
+
+        // ---- cultures -------------------------------------------------------------------------
+        ["System.Globalization.CalendarData.EnumCalendarInfo"] = new(Effect.Anything, OfCalendar),
+        ["System.Globalization.CultureData.GetCultureData"] = new(Effect.Anything, OfCulture),
+        ["System.Globalization.CultureInfo.InitializeUserDefaultCulture"] = new(Effect.Anything, "the culture of the user"),
 
         // ---- settings -------------------------------------------------------------------------
         ["System.AppContextConfigHelper.GetBooleanConfig"] = new(Effect.Number, Setting),
@@ -189,12 +198,16 @@ internal static partial class Surroundings
         ["System.Threading.TimerQueue.SetTimer"] = new(Effect.Number, "whether another thread will wake at a time"),
         ["System.Threading.Tasks.Task.SpinThenBlockingWait"] = new(Effect.Anything, "whether another thread ends a task in time"),
         ["System.Threading.Monitor.Wait"] = new(Effect.Anything, Signal),
+        ["System.Threading.LowLevelLock.WaitAndAcquire"] = new(Effect.Anything, Signal),
+        ["System.Threading.LowLevelLock.SpinAndAcquire"] = new(Effect.Anything, Signal),
+        ["System.Threading.LowLevelLock.SignalWaiter"] = new(Effect.Anything, Signal),
         ["System.Threading.SemaphoreSlim.WaitUntilCountOrTimeoutAsync"] = new(Effect.Anything, Signal),
         ["System.Threading.WaitHandle.WaitOneCore"] = new(Effect.Anything, Signal),
         ["System.Threading.WaitHandle.WaitMultipleIgnoringSyncContext"] = new(Effect.Anything, Signal),
         ["System.Threading.WaitHandle.SignalAndWaitCore"] = new(Effect.Anything, Signal),
 
         // ---- whoever watches the program ------------------------------------------------------
+        ["System.Diagnostics.Debugger.Log"] = new(Effect.Anything, Debugger),
         ["System.Diagnostics.Tracing.EventSource.WriteEventCore"] = new(Effect.Anything, Listeners),
         ["System.Diagnostics.Tracing.EventSource.WriteEventWithRelatedActivityIdCore"] = new(Effect.Anything, Listeners),
         ["System.Diagnostics.Tracing.EventSource.WriteEventVarargs"] = new(Effect.Anything, Listeners),
@@ -202,7 +215,7 @@ internal static partial class Surroundings
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private const string Setting = "a setting that was made before the program began", NameOfZone = "the name of a time zone in the language of the user", Variable = "variable with a name in the surroundings of the program", WordsForError = "the words for an error", Calls = "the calls through which the program came here";
-    private const string Pool = "a thread of the pool runs it", Signal = "a signal of another thread", Listeners = "listeners to the events of the program", OfUser = "what the system knows of a user";
+    private const string Pool = "a thread of the pool runs it", Signal = "a signal of another thread", Listeners = "listeners to the events of the program", Debugger = "what a debugger does", OfUser = "what the system knows of a user";
 
     /// <summary>The names of all these methods.</summary>
     public static IEnumerable<string> Methods => s_methods.Keys;
@@ -238,7 +251,7 @@ internal static partial class Surroundings
         => called.Assembly.IsMissing ? $"what {called.Assembly.Name} does, whose file is not there" : (Of(called) ?? InAnotherLibrary(called))?.Asks;
 
     /// <summary>What there is to say of a function without code by its name.</summary>
-    public static Entry? OfFunction(string name) => s_functions.GetValueOrDefault(name) ?? s_system.GetValueOrDefault(name);
+    public static Entry? OfFunction(string name) => s_functions.GetValueOrDefault(name) ?? s_system.GetValueOrDefault(name) ?? s_cultures.GetValueOrDefault(name);
 
     /// <summary>What there is to say of a method when it is one of these.</summary>
     public static Entry? Of(CilMethod called)
