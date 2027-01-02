@@ -504,7 +504,8 @@ internal static class EndsOfMemory
     public static int SaysADay(int row)
     {
         var day = (DayOfWeek)row;
-        try { throw new ArgumentException($"closed on {day}, {day,12} and " + day); }
+        DayOfWeek? perhaps = row > 3 ? day : null;
+        try { throw new ArgumentException($"closed on {day}, {day,12} and " + day + " or " + perhaps); }
         catch (ArgumentException) { return 1; }
         catch (Exception) { return 2; }
     }

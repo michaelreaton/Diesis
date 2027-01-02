@@ -222,7 +222,7 @@ internal sealed partial class MethodTranslator
         if (types.Length == 0 && SomeOf(callee.Parameters[0].Type) is var some && !some.SameAs(callee.Parameters[0].Type) && IsWrittenByDotnet(some))
         {
             Pop(state, instruction);
-            Push(state, _unknown.Of(MostWritten(some)));
+            Push(state, NewUnknownText(MostWritten(some), instruction));
             return true;
         }
         if (!Numbers.Contains(callee.TypeName) || types.Length > 2 || state.Stack.Count <= types.Length) return false;
@@ -233,7 +233,7 @@ internal sealed partial class MethodTranslator
             else if (types[i].Text != FormatProvider || !IsCulture(given)) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
         }
         for (int i = 0; i <= types.Length; i++) Pop(state, instruction);
-        Push(state, _unknown.Of(MostOfNumber));
+        Push(state, NewUnknownText(MostOfNumber, instruction));
         return true;
     }
 
@@ -244,7 +244,7 @@ internal sealed partial class MethodTranslator
         MemberReference member = _assembly.Metadata.GetMemberReference((MemberReferenceHandle)token);
         if (_assembly.Metadata.GetString(member.Name) != "ToString" || member.Parent.Kind == HandleKind.TypeSpecification || _assembly.NameOf(member.Parent) != "System.Object" || !_assembly.IsOfCoreLib(member.Parent)) return false;
         Pop(state, instruction);
-        Push(state, _unknown.Of(MostWritten(written)));
+        Push(state, NewUnknownText(MostWritten(written), instruction));
         return true;
     }
 

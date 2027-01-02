@@ -190,7 +190,7 @@ maintainers of Exceptionless.DateTimeExtensions confirmed theirs. Two bugs in th
 Diesis writes, are repaired as well: Neo merged [both](https://github.com/neo-project/neo/pull/5018)
 [repairs](https://github.com/neo-project/neo/pull/5017) within six hours.
 
-**[All 21 reports, and what became of them](proving/docs/bugs-found.md)**, also those that came out of the same search without Diesis. Nine are
+**[All 21 reports, and what became of them](proving/docs/bugs-found.md)**, also those that came out of the same search without Diesis. Ten are
 repaired so far.
 
 <a id="know-thyself"></a>
