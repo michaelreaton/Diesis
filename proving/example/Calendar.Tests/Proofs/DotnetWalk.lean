@@ -506,6 +506,32 @@ theorem looked_up {α : Type} {t : Array α} {i k : Nat} {d v : α} (h : (i : In
 theorem size_replicated {α : Type} {t : Array α} {n : Nat} {v : α} {a : Int} (h : t = Array.replicate n v) (k : (n : Int) = a) : (t.size : Int) = a := by rw [h, Array.size_replicate, k]
 theorem size_table {α : Type u} {A B : Array α} {n : Nat} (h : A = B) (k : B.size = n) : (A.size : Int) = n := by rw [h, k]
 theorem size_written {α : Type} {t u : Array α} {i : Nat} {v : α} {a : Int} (h : t = u.setIfInBounds i v) (k : (u.size : Int) = a) : (t.size : Int) = a := by rw [h, Array.size_setIfInBounds, k]
+theorem size_copied {α : Type} {t source into : Array α} {start place count : Nat} {s p n x y : Int} (h : t = copy source start into place count) (hs : (start : Int) = s) (hp : (place : Int) = p) (hn : (count : Int) = n)
+    (hx : (source.size : Int) = x) (hy : (into.size : Int) = y) (from_ : s + n ≤ x) (to : p + n ≤ y) : (t.size : Int) = y := by rw [h, size_copy _ _ _ _ _ (by omega) (by omega), hy]
+theorem read_written {α : Type} {t u : Array α} {i j : Nat} {v d : α} {a b c : Int} (h : t = u.setIfInBounds j v) (hi : (i : Int) = a) (hj : (j : Int) = b) (hc : (u.size : Int) = c) (same : a = b) (inside : b < c) : t.getD i d = v := by
+  have e : i = j := by omega
+  have l : j < u.size := by omega
+  subst e; simp [h, Array.getD_eq_getD_getElem?, l]
+theorem read_beside {α : Type} {t u : Array α} {i j : Nat} {v d : α} {a b : Int} (h : t = u.setIfInBounds j v) (hi : (i : Int) = a) (hj : (j : Int) = b) (other : ¬a = b) : t.getD i d = u.getD i d := by
+  have e : j ≠ i := by omega
+  simp [h, Array.getD_eq_getD_getElem?, e]
+theorem read_copied {α : Type} {t source into : Array α} {start place count i : Nat} {d : α} {s p n x y a : Int} (h : t = copy source start into place count) (hs : (start : Int) = s) (hp : (place : Int) = p) (hn : (count : Int) = n)
+    (hx : (source.size : Int) = x) (hy : (into.size : Int) = y) (from_ : s + n ≤ x) (to : p + n ≤ y) (hi : (i : Int) = a) (low : p ≤ a) (high : a < p + n) : t.getD i d = source.getD (start + (i - place)) d := by
+  rw [h]; exact getD_copy_inside _ _ _ _ _ _ _ (by omega) (by omega) (by omega) (by omega)
+theorem read_not_copied {α : Type} {t source into : Array α} {start place count i : Nat} {d : α} {s p n x y a : Int} (h : t = copy source start into place count) (hs : (start : Int) = s) (hp : (place : Int) = p) (hn : (count : Int) = n)
+    (hx : (source.size : Int) = x) (hy : (into.size : Int) = y) (from_ : s + n ≤ x) (to : p + n ≤ y) (hi : (i : Int) = a) (outside : a < p ∨ p + n ≤ a) : t.getD i d = into.getD i d := by
+  rw [h]; exact getD_copy_outside _ _ _ _ _ _ _ (by omega) (by omega) (by omega)
+theorem read_replicated {α : Type} {t : Array α} {n i : Nat} {v d : α} {a b : Int} (h : t = Array.replicate n v) (hi : (i : Int) = a) (hn : (n : Int) = b) (inside : a < b) : t.getD i d = v := by
+  have l : i < n := by omega
+  simp [h, Array.getD_eq_getD_getElem?, l]
+theorem read_pushed {α : Type} {t u : Array α} {i : Nat} {v d : α} {a b : Int} (h : t = u.push v) (hi : (i : Int) = a) (hc : (u.size : Int) = b) (last : a = b) : t.getD i d = v := by
+  have e : i = u.size := by omega
+  simp [h, Array.getD_eq_getD_getElem?, e]
+theorem read_not_pushed {α : Type} {t u : Array α} {i : Nat} {v d : α} {a b : Int} (h : t = u.push v) (hi : (i : Int) = a) (hc : (u.size : Int) = b) (other : ¬a = b) : t.getD i d = u.getD i d := by
+  have e : i ≠ u.size := by omega
+  simp [h, Array.getD_eq_getD_getElem?, Array.getElem?_push, e]
+theorem nat_add_is {m n : Nat} {a b : Int} (h : (m : Int) = a) (k : (n : Int) = b) : ((m + n : Nat) : Int) = a + b := by omega
+theorem nat_sub_is {m n : Nat} {a b : Int} (h : (m : Int) = a) (k : (n : Int) = b) (l : b ≤ a) : ((m - n : Nat) : Int) = a - b := by omega
 theorem size_least {α : Type} {t : Array α} {s : Int} (h : s = (t.size : Int)) : 0 ≤ s := by rw [h]; exact Int.natCast_nonneg _
 theorem size_most {α : Type} {t : Array α} {s : Int} {k : Nat} (h : s = (t.size : Int)) (l : t.size < k) : s < (k : Int) := by rw [h]; exact Int.ofNat_lt.mpr l
 theorem size_same {α : Type} {t u : Array α} {s : Int} (h : t = u) (k : s = (u.size : Int)) : (t.size : Int) = s := by rw [h, k]
@@ -2890,6 +2916,7 @@ partial def headOf (x : Expr) : W (Expr × Option Expr) := do
     return ← go y (some (← match p with | some p => chain x (.app x.appFn! v) y p (← same (.app x.appFn! v) y) | none => same x y))
   if c == ``Array.getD && a.size == 4 then
     let (t, tp) ← head a[1]!
+    if let some (y, h) ← elementOf x a t tp then return ← go y (some h)
     let some entries := table? t | return (x, none)
     if tp.isSome then return (x, none)
     let some n ← natural a[2]! | return (x, none)
@@ -2963,11 +2990,66 @@ partial def headOf (x : Expr) : W (Expr × Option Expr) := do
   if let .reduced y ← inGoal (do withTransparency .instances (reduceMatcher? x)) then return ← go y
   return (x, none)
 
+/-- What an array has at a place after something was written into it. `t` is what the array of `x` is. Whether it is the place that was written to can be a question of its own. -/
+partial def elementOf (x : Expr) (a : Array Expr) (t : Expr) (tp : Option Expr) : W (Option (Expr × Expr)) := do
+  let b := t.getAppArgs; let c := t.getAppFn.constName?.getD .anonymous
+  unless (c == ``Array.setIfInBounds && b.size == 4) || (c == ``Dotnet.copy && b.size == 6) || (c == ``Array.replicate && b.size == 3) || (c == ``Array.push && b.size == 3) do return none
+  let some i ← natural a[2]! | return none
+  let is ← match tp with | some p => pure p | none => inGoal (do mkExpectedTypeHint (← mkEqRefl t) (← mkEq a[1]! t))
+  let read (u i : Expr) : Expr := mkAppN x.getAppFn #[a[0]!, u, i, a[3]!]
+  let sizeIs (u : Expr) : W (Option Num) := do natural (← inGoal (do mkAppM ``Array.size #[u]))
+  let holds (P : MetaM Expr) : W (Option Expr) := do ask (← everything) (← inGoal P)
+  if c == ``Array.replicate then
+    let some n ← natural b[1]! | return none
+    let some inside ← holds (mkAppM ``LT.lt #[i.val, n.val]) | return none
+    return some (b[2]!, ← inGoal (do mkAppOptM ``read_replicated #[none, none, none, none, none, a[3]!, none, none, is, i.is, n.is, inside]))
+  if c == ``Array.setIfInBounds || c == ``Array.push then
+    let pushed := c == ``Array.push
+    let some n ← sizeIs b[1]! | return none
+    let some j ← (if pushed then pure (some n) else natural b[2]!) | return none
+    let there ← inGoal (do mkEq i.val j.val)
+    if let some same ← ask (← everything) there then
+      if pushed then return some (b[2]!, ← inGoal (do mkAppOptM ``read_pushed #[none, none, none, none, none, a[3]!, none, none, is, i.is, j.is, same]))
+      let some inside ← holds (mkAppM ``LT.lt #[j.val, n.val]) | return none
+      return some (b[3]!, ← inGoal (do mkAppOptM ``read_written #[none, none, none, none, none, none, a[3]!, none, none, none, is, i.is, j.is, n.is, same, inside]))
+    if let some other ← ask (← everything) (mkNot there) then
+      let h ← inGoal (if pushed then mkAppOptM ``read_not_pushed #[none, none, none, none, none, a[3]!, none, none, is, i.is, j.is, other] else mkAppOptM ``read_beside #[none, none, none, none, none, none, a[3]!, none, none, is, i.is, j.is, other])
+      return some (read b[1]! a[2]!, h)
+    if pushed then return none
+    wanting (← inGoal (do mkEq a[2]! b[2]!))
+  let some s ← natural b[2]! | return none
+  let some p ← natural b[4]! | return none
+  let some n ← natural b[5]! | return none
+  let some x' ← sizeIs b[1]! | return none
+  let some y ← sizeIs b[3]! | return none
+  let some from_ ← holds (do mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[s.val, n.val], x'.val]) | return none
+  let some to ← holds (do mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[p.val, n.val], y.val]) | return none
+  let what := #[is, s.is, p.is, n.is, x'.is, y.is, from_, to, i.is]
+  let low ← holds (mkAppM ``LE.le #[p.val, i.val])
+  let high ← holds (do mkAppM ``LT.lt #[i.val, ← mkAppM ``HAdd.hAdd #[p.val, n.val]])
+  if let (some low, some high) := (low, high) then
+    let index ← inGoal (do mkAppM ``HAdd.hAdd #[b[2]!, ← mkAppM ``HSub.hSub #[a[2]!, b[4]!]])
+    return some (read b[1]! index, ← inGoal (do mkExpectedTypeHint (← mkAppOptM ``read_copied ((Array.replicate 8 none).push (some a[3]!) ++ Array.replicate 6 none ++ (what ++ #[low, high]).map some)) (← mkEq x (read b[1]! index))))
+  if let some outside ← holds (do return mkOr (← mkAppM ``LT.lt #[i.val, p.val]) (← mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[p.val, n.val], i.val])) then
+    return some (read b[3]! a[2]!, ← inGoal (do mkExpectedTypeHint (← mkAppOptM ``read_not_copied ((Array.replicate 8 none).push (some a[3]!) ++ Array.replicate 6 none ++ (what.push outside).map some)) (← mkEq x (read b[3]! a[2]!))))
+  wanting (← inGoal (do if low.isNone then mkAppM ``LE.le #[b[4]!, a[2]!] else mkAppM ``LT.lt #[a[2]!, ← mkAppM ``HAdd.hAdd #[b[4]!, b[5]!]]))
+
 /-- A natural number that is a value of fixed size or a constant. -/
 partial def natural (e : Expr) : W (Option Num) := do
   let e := e.consumeMData
   if let some n ← inGoal (do getNatValue? e) then return some { val := lit n, is := ← inGoal (do mkExpectedTypeHint (mkApp2 (mkConst ``Eq.refl [1]) int (lit n)) (← mkEq (← mkAppOptM ``Nat.cast #[int, none, e]) (lit n))) }
   if e.isAppOfArity ``BitVec.toNat 2 then return some (← number false e.appArg!)
+  if e.isAppOfArity ``HAdd.hAdd 6 then
+    let some x ← natural (e.getArg! 4) | return none
+    let some y ← natural e.appArg! | return none
+    let lx ← limitsOf x.val; let ly ← limitsOf y.val
+    return some (← value (← inGoal (do mkAppM ``nat_add_is #[x.is, y.is])) (lx.lo + ly.lo) (lx.hi + ly.hi) ((← bounds x.val) ++ (← bounds y.val))).1
+  if e.isAppOfArity ``HSub.hSub 6 then
+    let some x ← natural (e.getArg! 4) | return none
+    let some y ← natural e.appArg! | return none
+    let some h ← ask (← everything) (← inGoal (do mkAppM ``LE.le #[y.val, x.val])) | return none
+    let lx ← limitsOf x.val; let ly ← limitsOf y.val
+    return some (← value (← inGoal (do mkAppM ``nat_sub_is #[x.is, y.is, h])) (max 0 (lx.lo - ly.hi)) (lx.hi - ly.lo) ((← bounds x.val) ++ (← bounds y.val) |>.push h)).1
   if e.isAppOfArity ``Array.size 2 then
     let (t, p) ← head e.appArg!
     let same ← match p with | some p => pure p | none => inGoal (do mkEqRefl t)
@@ -2981,6 +3063,15 @@ partial def natural (e : Expr) : W (Option Num) := do
     if t.isAppOfArity ``Array.setIfInBounds 4 then
       let some n ← natural (← inGoal (do mkAppM ``Array.size #[t.getArg! 1])) | return none
       return some { n with is := ← inGoal (do mkAppM ``size_written #[same, n.is]), atom := false }
+    if t.isAppOfArity ``Dotnet.copy 6 then
+      let some s ← natural (t.getArg! 2) | return none
+      let some p ← natural (t.getArg! 4) | return none
+      let some n ← natural (t.getArg! 5) | return none
+      let some x ← natural (← inGoal (do mkAppM ``Array.size #[t.getArg! 1])) | return none
+      let some y ← natural (← inGoal (do mkAppM ``Array.size #[t.getArg! 3])) | return none
+      let some from_ ← ask (← everything) (← inGoal (do mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[s.val, n.val], x.val])) | return none
+      let some to ← ask (← everything) (← inGoal (do mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[p.val, n.val], y.val])) | return none
+      return some { y with is := ← inGoal (do mkAppM ``size_copied #[same, s.is, p.is, n.is, x.is, y.is, from_, to]), atom := false }
     let some entries := table? t | return ← sizeOf t same
     let n := entries.size
     if p.isSome then return some { val := lit n, is := ← inGoal (do mkExpectedTypeHint (← mkAppM ``size_table #[same, refl n]) (← mkEq (← mkAppOptM ``Nat.cast #[int, none, e]) (lit n))) }
