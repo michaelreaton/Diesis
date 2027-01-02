@@ -654,6 +654,147 @@ structure Compiled.Diesis.Samples.Lookups.OrderedWhileItIsAsked_variables where
 structure Compiled.Diesis.Samples.Lookups.AnyThatIsAsked_variables where
   prices : Array (BitVec 32 × BitVec 32)
 
+/-- `struct Diesis.Samples.Step3` -/
+structure Compiled.Diesis.Samples.Step3 where
+  X : BitVec 32
+  Y : BitVec 32
+  Z : BitVec 32
+
+/-- `struct Diesis.Samples.Lane` -/
+structure Compiled.Diesis.Samples.Lane where
+  From : Compiled.Diesis.Samples.Step3
+  To : Compiled.Diesis.Samples.Step3
+  IsOpen : Bool
+
+/-- `struct Diesis.Samples.Step2<int>` -/
+structure Compiled.Diesis.Samples.Step2_of_int where
+  First : BitVec 32
+  Second : BitVec 32
+
+/-- `struct Diesis.Samples.Step2<long>` -/
+structure Compiled.Diesis.Samples.Step2_of_long where
+  First : BitVec 64
+  Second : BitVec 64
+
+/-- `class Diesis.Samples.StepHolder` -/
+structure Compiled.Diesis.Samples.StepHolder where
+  At : Compiled.Diesis.Samples.Step3
+
+/-- `class Diesis.Samples.StepsThatStay` -/
+structure Compiled.Diesis.Samples.StepsThatStay where
+  At : Compiled.Diesis.Samples.Step3
+  _next : Compiled.Diesis.Samples.Step3
+
+/-- `class Diesis.Samples.StepsInside` -/
+structure Compiled.Diesis.Samples.StepsInside where
+  Steps : Compiled.Diesis.Samples.StepsThatStay
+
+/-- `struct Diesis.Samples.Stretch` -/
+structure Compiled.Diesis.Samples.Stretch where
+  Start : BitVec 32
+  End : BitVec 64
+
+/-- `struct Diesis.Samples.Band` -/
+structure Compiled.Diesis.Samples.Band where
+  Low : BitVec 32
+  High : BitVec 32
+  Sum : BitVec 64
+
+/-- `struct Diesis.Samples.NamedStep` -/
+structure Compiled.Diesis.Samples.NamedStep where
+  Name : Dotnet.Text
+  X : BitVec 32
+
+/-- `class Diesis.Samples.Receipt` -/
+structure Compiled.Diesis.Samples.Receipt where
+  Number : BitVec 32
+
+/-- `struct Diesis.Samples.PaidStep` -/
+structure Compiled.Diesis.Samples.PaidStep where
+  Receipt : Compiled.Diesis.Samples.Receipt
+  X : BitVec 32
+
+/-- `struct System.Guid` -/
+structure Compiled.System.Guid where
+  _a : BitVec 32
+  _b : BitVec 16
+  _c : BitVec 16
+  _d : BitVec 8
+  _e : BitVec 8
+  _f : BitVec 8
+  _g : BitVec 8
+  _h : BitVec 8
+  _i : BitVec 8
+  _j : BitVec 8
+  _k : BitVec 8
+
+/-- `struct System.DateTimeOffset` -/
+structure Compiled.System.DateTimeOffset where
+  _dateTime : Compiled.System.DateTime
+  _offsetMinutes : BitVec 32
+
+/-- `struct System.DateOnly` -/
+structure Compiled.System.DateOnly where
+  _dayNumber : BitVec 32
+
+/-- `struct System.TimeOnly` -/
+structure Compiled.System.TimeOnly where
+  _ticks : BitVec 64
+
+/-- `struct System.Half` -/
+structure Compiled.System.Half where
+  _value : BitVec 16
+
+/-- `struct System.Index` -/
+structure Compiled.System.Index where
+  _value : BitVec 32
+
+/-- `struct System.Nullable<long>` -/
+structure Compiled.System.Nullable_of_long where
+  hasValue : Bool
+  value : BitVec 64
+
+/-- `struct System.Collections.Generic.KeyValuePair<int, System.Nullable<long>>` -/
+structure Compiled.System.Collections.Generic.KeyValuePair_of_int_System_Nullable_long_ where
+  key : BitVec 32
+  value : Compiled.System.Nullable_of_long
+
+/-- `struct Diesis.Samples.MeasuredStep` -/
+structure Compiled.Diesis.Samples.MeasuredStep where
+  Id : Compiled.System.Guid
+  At : Compiled.System.DateTimeOffset
+  Took : Compiled.System.TimeSpan
+  Day : Compiled.System.DateOnly
+  Time : Compiled.System.TimeOnly
+  Share : Compiled.System.Half
+  All : BitVec 128
+  From : Compiled.System.Index
+  Pair : Compiled.System.Collections.Generic.KeyValuePair_of_int_System_Nullable_long_
+
+/-- `struct Diesis.Samples.NoStep` -/
+structure Compiled.Diesis.Samples.NoStep where
+
+/-- `struct System.ValueTuple<int, bool>` -/
+structure Compiled.System.ValueTuple_of_int_bool where
+  Item1 : BitVec 32
+  Item2 : Bool
+
+/-- `struct Diesis.Samples.Mixed` -/
+structure Compiled.Diesis.Samples.Mixed where
+  None : Compiled.Diesis.Samples.NoStep
+  Letter : BitVec 16
+  Day : BitVec 32
+  Maybe : Compiled.System.Nullable_of_int
+  Both : Compiled.System.ValueTuple_of_int_bool
+  Price : Dotnet.Decimal
+  When : Compiled.System.DateTime
+
+/-- `struct Diesis.Samples.Real3` -/
+structure Compiled.Diesis.Samples.Real3 where
+  X : Dotnet.Double
+  Y : Dotnet.Double
+  Z : Dotnet.Double
+
 /-- `int Diesis.Samples.Integers.Clamp(int x, int lo, int hi)` -/
 def Compiled.Diesis.Samples.Integers.Clamp (x lo hi : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   if hi.slt lo then .throws .argument
@@ -18323,3 +18464,389 @@ def Compiled.Diesis.Samples.Prices.Get (self : Compiled.Diesis.Samples.Prices) (
 /-- `int Diesis.Samples.Prices.Get(int article)` for calls in which every dictionary that is written to or asked for a key was made without a comparer of its own -/
 def Compiled.Diesis.Samples.Prices.Get.when (self : Compiled.Diesis.Samples.Prices) (article : BitVec 32) (_keys : Dotnet.UsualKeys) : Dotnet.Outcome (BitVec 32) :=
   Compiled.Diesis.Samples.Prices.Get self article
+
+/-- `void Diesis.Samples.FieldByField.Add(Diesis.Samples.Step3& left, Diesis.Samples.Step3& right, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.Add (left right : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  .value { X := left.X + right.X, Y := left.Y + right.Y, Z := left.Z + right.Z }
+
+/-- `void Diesis.Samples.FieldByField.Add(Diesis.Samples.Step3& left, Diesis.Samples.Step3& right, Diesis.Samples.Step3& result)` for calls in which `left` and `result` are different places, and `right` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.Add.when (left right : Compiled.Diesis.Samples.Step3) (_apart1 : Dotnet.DifferentPlaces "left" "result") (_apart2 : Dotnet.DifferentPlaces "right" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.Add left right
+
+/-- `void Diesis.Samples.FieldByField.Cycle(Diesis.Samples.Step3& from, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.Cycle («from» : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  .value { X := «from».Y, Y := «from».Z, Z := «from».X }
+
+/-- `void Diesis.Samples.FieldByField.Cycle(Diesis.Samples.Step3& from, Diesis.Samples.Step3& result)` for calls in which `from` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.Cycle.when («from» : Compiled.Diesis.Samples.Step3) (_apart : Dotnet.DifferentPlaces "from" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.Cycle «from»
+
+/-- `Diesis.Samples.Step3 Diesis.Samples.FieldByField.Added(Diesis.Samples.Step3 left, Diesis.Samples.Step3 right)` -/
+def Compiled.Diesis.Samples.FieldByField.Added (left right : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.Add left right
+
+/-- `Diesis.Samples.Step3 Diesis.Samples.FieldByField.Twice(Diesis.Samples.Step3 step)` -/
+def Compiled.Diesis.Samples.FieldByField.Twice (step : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.Add step step
+
+/-- `int Diesis.Samples.FieldByField.AddedAndOneMore(Diesis.Samples.Step3 left, Diesis.Samples.Step3 right, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.AddedAndOneMore (left right : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Step3) :=
+  (Compiled.Diesis.Samples.FieldByField.Add left right).bind fun (r1 : Compiled.Diesis.Samples.Step3) =>
+    let v1 : BitVec 32 := r1.Y ^^^ 1#32
+    .value (v1, { r1 with Y := v1 })
+
+/-- `void Diesis.Samples.FieldByField.InAnotherOrder(int by, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.InAnotherOrder («by» : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  let v1 : Bool := (0#32).slt «by»
+  .value {
+    X := if v1 then «by»
+         else 7#32,
+    Y := if v1 then 1#32
+         else «by»,
+    Z := if v1 then «by» - 1#32
+         else «by» ^^^ 3#32 }
+
+/-- `void Diesis.Samples.FieldByField.OneFieldInTwoWays(int by, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OneFieldInTwoWays («by» : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  let v1 : BitVec 32 :=
+    if (0#32).slt «by» then «by»
+    else ~~~«by»
+  .value { X := v1, Y := v1 ^^^ 5#32, Z := 5#32 }
+
+/-- `bool Diesis.Samples.FieldByField.TryFill(int by, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.TryFill («by» : BitVec 32) : Dotnet.Outcome (Bool × Compiled.Diesis.Samples.Step3) :=
+  let v1 : Bool := «by».slt 0#32
+  .value (!v1, {
+    X := if v1 then 0#32
+         else «by»,
+    Y := if v1 then 0#32
+         else «by» ^^^ 1#32,
+    Z := if v1 then 0#32
+         else «by» ^^^ 2#32 })
+
+/-- One round of loop 1 in `void Diesis.Samples.FieldByField.AroundALoop(byte rounds, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.AroundALoop.loop1 (rounds : BitVec 8) (X x1 x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) Compiled.Diesis.Samples.Step3) :=
+  if x1.slt (rounds.setWidth 32) then .value (.next (x1 + 1#32, x2 ^^^ x1))
+  else .value (.done { X := X, Y := x2, Z := X ^^^ x2 })
+
+/-- `void Diesis.Samples.FieldByField.AroundALoop(byte rounds, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.AroundALoop (rounds : BitVec 8) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.FieldByField.AroundALoop.loop1 rounds 3#32 s.1 s.2) (0#32, 1#32)
+
+/-- One round of loop 1 in `void Diesis.Samples.FieldByField.OneFieldInEachRound(byte rounds, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OneFieldInEachRound.loop1 (rounds : BitVec 8) (Y x1 X : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) Compiled.Diesis.Samples.Step3) :=
+  if x1.slt (rounds.setWidth 32) then .value (.next (x1 + 1#32, X ^^^ (x1 + Y)))
+  else .value (.done { X := X, Y := Y, Z := X })
+
+/-- `void Diesis.Samples.FieldByField.OneFieldInEachRound(byte rounds, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OneFieldInEachRound (rounds : BitVec 8) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.FieldByField.OneFieldInEachRound.loop1 rounds (rounds.setWidth 32) s.1 s.2) (0#32, 1#32)
+
+/-- One round of loop 1 in `void Diesis.Samples.FieldByField.FirstInTheLoop(byte rounds, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.FirstInTheLoop.loop1 (rounds : BitVec 8) (x1 X : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) Compiled.Diesis.Samples.Step3) :=
+  let v1 : BitVec 32 := x1 + 1#32
+  if v1.slt (rounds.setWidth 32) then .value (.next (v1, x1))
+  else
+    let v2 : BitVec 32 := X ^^^ x1
+    .value (.done { X := x1, Y := v2, Z := v2 })
+
+/-- `void Diesis.Samples.FieldByField.FirstInTheLoop(byte rounds, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.FirstInTheLoop (rounds : BitVec 8) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.FieldByField.FirstInTheLoop.loop1 rounds s.1 s.2) (0#32, 1#32)
+
+/-- `void Diesis.Samples.FieldByField.Nested(int by, Diesis.Samples.Step3& to, Diesis.Samples.Lane& result)` -/
+def Compiled.Diesis.Samples.FieldByField.Nested («by» : BitVec 32) (to : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome Compiled.Diesis.Samples.Lane :=
+  .value {
+    From := { X := «by», Y := 2#32, Z := to.Y },
+    To := { to with Z := «by» ^^^ 1#32 },
+    IsOpen := (0#32).slt «by» }
+
+/-- `void Diesis.Samples.FieldByField.Nested(int by, Diesis.Samples.Step3& to, Diesis.Samples.Lane& result)` for calls in which `to` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.Nested.when («by» : BitVec 32) (to : Compiled.Diesis.Samples.Step3) (_apart : Dotnet.DifferentPlaces "to" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Lane :=
+  Compiled.Diesis.Samples.FieldByField.Nested «by» to
+
+/-- `void Diesis.Samples.Step3.Turn()` -/
+def Compiled.Diesis.Samples.Step3.Turn (self : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  .value { X := ~~~self.X, Y := ~~~self.Y, Z := ~~~self.Z }
+
+/-- `int Diesis.Samples.Step3.Sum()` -/
+def Compiled.Diesis.Samples.Step3.Sum (self : Compiled.Diesis.Samples.Step3) : Dotnet.Outcome (BitVec 32) :=
+  .value ((self.X + self.Y) + self.Z)
+
+/-- `int Diesis.Samples.FieldByField.OfAWholeField(int by, Diesis.Samples.Lane& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OfAWholeField («by» : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Lane) :=
+  (Compiled.Diesis.Samples.Step3.Turn { X := «by», Y := «by» ^^^ 5#32, Z := 1#32 }).bind fun (r1 : Compiled.Diesis.Samples.Step3) =>
+    (Compiled.Diesis.Samples.Step3.Sum r1).bind fun (r2 : BitVec 32) =>
+      .value (r2, { From := r1, To := r1, IsOpen := decide (r2 = «by») })
+
+/-- `void Diesis.Samples.FieldByField.Number(int from, int& number)` -/
+def Compiled.Diesis.Samples.FieldByField.Number («from» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  .value («from» ^^^ 9#32)
+
+/-- `void Diesis.Samples.FieldByField.Raise(int& number)` -/
+def Compiled.Diesis.Samples.FieldByField.Raise (number : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  .value (number ^^^ 6#32)
+
+/-- `void Diesis.Samples.FieldByField.FieldsHandedOut(int by, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.FieldsHandedOut («by» : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  (Compiled.Diesis.Samples.FieldByField.Number «by»).bind fun (r1 : BitVec 32) =>
+    (Compiled.Diesis.Samples.FieldByField.Number r1).bind fun (r2 : BitVec 32) =>
+      (Compiled.Diesis.Samples.FieldByField.Raise r2).bind fun (r3 : BitVec 32) =>
+        (Compiled.Diesis.Samples.FieldByField.Raise 0#32).bind fun (r4 : BitVec 32) =>
+          .value { X := r3, Y := r1, Z := r4 }
+
+/-- `void Diesis.Samples.FieldByField.StructsHandedOut(int by, Diesis.Samples.Lane& result)` -/
+def Compiled.Diesis.Samples.FieldByField.StructsHandedOut («by» : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Lane :=
+  (Compiled.Diesis.Samples.FieldByField.InAnotherOrder «by»).bind fun (r1 : Compiled.Diesis.Samples.Step3) =>
+    (Compiled.Diesis.Samples.FieldByField.TryFill «by»).bind fun (r2 : Bool × Compiled.Diesis.Samples.Step3) =>
+      (Compiled.Diesis.Samples.FieldByField.Add r2.2 r1).bind fun (r3 : Compiled.Diesis.Samples.Step3) =>
+        .value { From := r2.2, To := { r1 with X := r3.Z }, IsOpen := r2.1 }
+
+/-- `void Diesis.Samples.FieldByField.EndsInTheMiddle(int by, int of, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.EndsInTheMiddle («by» of : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  if of = 0#32 then .throws .divideByZero
+  else if (100#32).sdivOverflow of then .throws .overflow
+  else .value { X := «by», Y := (100#32).sdiv of, Z := 1#32 }
+
+/-- `void Diesis.Samples.FieldByField.Caught(int by, int of, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.Caught («by» of : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  if of = 0#32 then .value { X := «by», Y := «by», Z := 4#32 }
+  else if (100#32).sdivOverflow of then .throws .overflow
+  else
+    let v1 : BitVec 32 := (100#32).sdiv of
+    .value { X := «by», Y := v1, Z := v1 }
+
+/-- `void Diesis.Samples.FieldByField.OfTwoTypes(int by, long other, Diesis.Samples.Step2<int>& one, Diesis.Samples.Step2<long>& two)` -/
+def Compiled.Diesis.Samples.FieldByField.OfTwoTypes («by» : BitVec 32) (other : BitVec 64) : Dotnet.Outcome (Compiled.Diesis.Samples.Step2_of_int × Compiled.Diesis.Samples.Step2_of_long) :=
+  .value ({ First := «by» ^^^ 1#32, Second := «by» }, { First := other ^^^ 2#64, Second := other })
+
+/-- `void Diesis.Samples.FieldByField.OfTwoTypes(int by, long other, Diesis.Samples.Step2<int>& one, Diesis.Samples.Step2<long>& two)` for calls in which `one` and `two` are different places -/
+def Compiled.Diesis.Samples.FieldByField.OfTwoTypes.when («by» : BitVec 32) (other : BitVec 64) (_apart : Dotnet.DifferentPlaces "one" "two") : Dotnet.Outcome (Compiled.Diesis.Samples.Step2_of_int × Compiled.Diesis.Samples.Step2_of_long) :=
+  Compiled.Diesis.Samples.FieldByField.OfTwoTypes «by» other
+
+/-- `void Diesis.Samples.FieldByField.TwoOfThem(int by, Diesis.Samples.Step3& one, Diesis.Samples.Step3& two)` -/
+def Compiled.Diesis.Samples.FieldByField.TwoOfThem («by» : BitVec 32) : Dotnet.Outcome (Compiled.Diesis.Samples.Step3 × Compiled.Diesis.Samples.Step3) :=
+  let v1 : BitVec 32 := «by» ^^^ 1#32
+  .value ({ X := v1, Y := 1#32, Z := 3#32 }, { X := «by», Y := 2#32, Z := v1 })
+
+/-- `void Diesis.Samples.FieldByField.TwoOfThem(int by, Diesis.Samples.Step3& one, Diesis.Samples.Step3& two)` for calls in which `one` and `two` are different places -/
+def Compiled.Diesis.Samples.FieldByField.TwoOfThem.when («by» : BitVec 32) (_apart : Dotnet.DifferentPlaces "one" "two") : Dotnet.Outcome (Compiled.Diesis.Samples.Step3 × Compiled.Diesis.Samples.Step3) :=
+  Compiled.Diesis.Samples.FieldByField.TwoOfThem «by»
+
+/-- `int Diesis.Samples.FieldByField.InALocal(int by)` -/
+def Compiled.Diesis.Samples.FieldByField.InALocal («by» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := «by» ^^^ 1#32
+  Compiled.Diesis.Samples.Step3.Sum { X := «by», Y := «by» ^^^ v1, Z := v1 }
+
+/-- `void Diesis.Samples.FieldByField.OfAnObject(Diesis.Samples.StepHolder holder, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OfAnObject (holder : Compiled.Diesis.Samples.StepHolder) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  .value { X := holder.At.Y, Y := holder.At.X, Z := holder.At.Y }
+
+/-- `void Diesis.Samples.FieldByField.OfAnObject(Diesis.Samples.StepHolder holder, Diesis.Samples.Step3& result)` for calls in which `holder` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.OfAnObject.when (holder : Compiled.Diesis.Samples.StepHolder) (_apart : Dotnet.DifferentPlaces "holder" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.OfAnObject holder
+
+/-- `void Diesis.Samples.FieldByField.OfAReadOnlyField(Diesis.Samples.StepsThatStay steps, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OfAReadOnlyField (steps : Compiled.Diesis.Samples.StepsThatStay) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  .value { X := steps.At.Y, Y := steps.At.Z, Z := steps.At.X }
+
+/-- `void Diesis.Samples.FieldByField.OfAReadOnlyField(Diesis.Samples.StepsThatStay steps, Diesis.Samples.Step3& result)` for calls in which `steps` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.OfAReadOnlyField.when (steps : Compiled.Diesis.Samples.StepsThatStay) (_apart : Dotnet.DifferentPlaces "steps" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.OfAReadOnlyField steps
+
+/-- `void Diesis.Samples.FieldByField.OfAnInitSetter(Diesis.Samples.StepsThatStay steps, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OfAnInitSetter (steps : Compiled.Diesis.Samples.StepsThatStay) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  .value { X := steps._next.Y, Y := steps._next.Z, Z := steps._next.X }
+
+/-- `void Diesis.Samples.FieldByField.OfAnInitSetter(Diesis.Samples.StepsThatStay steps, Diesis.Samples.Step3& result)` for calls in which `steps` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.OfAnInitSetter.when (steps : Compiled.Diesis.Samples.StepsThatStay) (_apart : Dotnet.DifferentPlaces "steps" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.OfAnInitSetter steps
+
+/-- `void Diesis.Samples.FieldByField.OfAnObjectInside(Diesis.Samples.StepsInside holder, Diesis.Samples.Step3& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OfAnObjectInside (holder : Compiled.Diesis.Samples.StepsInside) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  .value { X := holder.Steps.At.Y, Y := holder.Steps.At.Z, Z := holder.Steps.At.X }
+
+/-- `void Diesis.Samples.FieldByField.OfAnObjectInside(Diesis.Samples.StepsInside holder, Diesis.Samples.Step3& result)` for calls in which `holder.Steps` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.OfAnObjectInside.when (holder : Compiled.Diesis.Samples.StepsInside) (_apart : Dotnet.DifferentPlaces "holder.Steps" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.OfAnObjectInside holder
+
+/-- `void Diesis.Samples.FieldByField.OfAnyObject(object it, Diesis.Samples.Step3& result)`. For `it`, `none` is null or any object that is not of the type `Diesis.Samples.StepsThatStay` -/
+def Compiled.Diesis.Samples.FieldByField.OfAnyObject (it : Option Compiled.Diesis.Samples.StepsThatStay) : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  let v1 : Bool := it.isNone
+  let v2 : Compiled.Diesis.Samples.Step3 := { X := 0#32, Y := 0#32, Z := 0#32 }
+  .value {
+    X := 1#32,
+    Y := if v1 then 2#32
+         else (it.getD { At := v2, _next := v2 }).At.X,
+    Z := if v1 then 3#32
+         else (it.getD { At := v2, _next := v2 }).At.Y }
+
+/-- `void Diesis.Samples.FieldByField.OfAnyObject(object it, Diesis.Samples.Step3& result)` for calls in which `it` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.OfAnyObject.when (it : Option Compiled.Diesis.Samples.StepsThatStay) (_apart : Dotnet.DifferentPlaces "it" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Step3 :=
+  Compiled.Diesis.Samples.FieldByField.OfAnyObject it
+
+/-- `new Diesis.Samples.Stretch(int start, long end)` -/
+def Compiled.Diesis.Samples.Stretch.new_int_long (start : BitVec 32) («end» : BitVec 64) : Dotnet.Outcome Compiled.Diesis.Samples.Stretch :=
+  .value { Start := start, End := «end» }
+
+/-- `Diesis.Samples.Stretch Diesis.Samples.FieldByField.OfItsSetters(int start, long end)` -/
+def Compiled.Diesis.Samples.FieldByField.OfItsSetters (start : BitVec 32) («end» : BitVec 64) : Dotnet.Outcome Compiled.Diesis.Samples.Stretch :=
+  Compiled.Diesis.Samples.Stretch.new_int_long start «end»
+
+/-- `void Diesis.Samples.Stretch.set_Length(long value)` -/
+def Compiled.Diesis.Samples.Stretch.set_Length (self : Compiled.Diesis.Samples.Stretch) (value : BitVec 64) : Dotnet.Outcome Compiled.Diesis.Samples.Stretch :=
+  .value { self with End := self.Start.signExtend 64 + value }
+
+/-- `new Diesis.Samples.Stretch(long length)` -/
+def Compiled.Diesis.Samples.Stretch.new_long (length : BitVec 64) : Dotnet.Outcome Compiled.Diesis.Samples.Stretch :=
+  (Compiled.Diesis.Samples.Stretch.set_Length { Start := 0#32, End := 0#64 } length).bind fun (r1 : Compiled.Diesis.Samples.Stretch) =>
+    .value { r1 with Start := 2#32 }
+
+/-- `Diesis.Samples.Stretch Diesis.Samples.FieldByField.OfASetterThatReads(long length)` -/
+def Compiled.Diesis.Samples.FieldByField.OfASetterThatReads (length : BitVec 64) : Dotnet.Outcome Compiled.Diesis.Samples.Stretch :=
+  Compiled.Diesis.Samples.Stretch.new_long length
+
+/-- `new Diesis.Samples.Band(int low, int size)` -/
+def Compiled.Diesis.Samples.Band.new (low size : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Band :=
+  let v1 : BitVec 32 := low + size
+  .value { Low := low, High := v1, Sum := low.signExtend 64 + v1.signExtend 64 }
+
+/-- `Diesis.Samples.Band Diesis.Samples.FieldByField.OfItsOwnGetters(int low, int size)` -/
+def Compiled.Diesis.Samples.FieldByField.OfItsOwnGetters (low size : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Band :=
+  Compiled.Diesis.Samples.Band.new low size
+
+/-- `void Diesis.Samples.FieldByField.AfterDefault(int by, string name, Diesis.Samples.NamedStep& result)` -/
+def Compiled.Diesis.Samples.FieldByField.AfterDefault («by» : BitVec 32) (name : Dotnet.Text) : Dotnet.Outcome Compiled.Diesis.Samples.NamedStep :=
+  .value { Name := name, X := «by» }
+
+/-- `new Diesis.Samples.Receipt(int number)` -/
+def Compiled.Diesis.Samples.Receipt.new (number : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Receipt :=
+  .value { Number := number }
+
+/-- `new Diesis.Samples.PaidStep(int number)` -/
+def Compiled.Diesis.Samples.PaidStep.new (number : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.PaidStep :=
+  (Compiled.Diesis.Samples.Receipt.new number).bind fun (r1 : Compiled.Diesis.Samples.Receipt) =>
+    .value { Receipt := r1, X := number }
+
+/-- `void Diesis.Samples.FieldByField.AfterAConstructor(int by, Diesis.Samples.PaidStep& result)` -/
+def Compiled.Diesis.Samples.FieldByField.AfterAConstructor («by» : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.PaidStep :=
+  (Compiled.Diesis.Samples.PaidStep.new «by»).bind fun (r1 : Compiled.Diesis.Samples.PaidStep) =>
+    .value { r1 with X := ~~~«by» }
+
+/-- `void Diesis.Samples.FieldByField.OfDotnet(Diesis.Samples.MeasuredStep& from, Diesis.Samples.MeasuredStep& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OfDotnet («from» : Compiled.Diesis.Samples.MeasuredStep) : Dotnet.Outcome Compiled.Diesis.Samples.MeasuredStep :=
+  .value «from»
+
+/-- `void Diesis.Samples.FieldByField.OfDotnet(Diesis.Samples.MeasuredStep& from, Diesis.Samples.MeasuredStep& result)` for calls in which `from` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByField.OfDotnet.when («from» : Compiled.Diesis.Samples.MeasuredStep) (_apart : Dotnet.DifferentPlaces "from" "result") : Dotnet.Outcome Compiled.Diesis.Samples.MeasuredStep :=
+  Compiled.Diesis.Samples.FieldByField.OfDotnet «from»
+
+/-- `void System.ThrowHelper.ThrowArgumentOutOfRange_Year()` -/
+def Compiled.System.ThrowHelper.ThrowArgumentOutOfRange_Year : Dotnet.Outcome Unit :=
+  .throws .argumentOutOfRange
+
+/-- `bool System.DateTime.IsLeapYear(int year)` -/
+def Compiled.System.DateTime.IsLeapYear (year : BitVec 32) : Dotnet.Outcome Bool :=
+  let next1 : Dotnet.Outcome Bool := .value (decide ((year &&& 3#32) = 0#32) && (decide ((year &&& 15#32) = 0#32) || (!(decide ((year % 25#32) = 0#32)))))
+  if year.slt 1#32 || (9999#32).slt year then
+    Compiled.System.ThrowHelper.ThrowArgumentOutOfRange_Year.bind fun (_ : Unit) =>
+      next1
+  else next1
+
+/-- `System.ReadOnlySpan<uint> System.DateTime.get_DaysToMonth366()` -/
+def Compiled.System.DateTime.get_DaysToMonth366 : Dotnet.Outcome (Array (BitVec 32)) :=
+  .value #[0#32, 31#32, 60#32, 91#32, 121#32, 152#32, 182#32, 213#32, 244#32, 274#32, 305#32, 335#32, 366#32]
+
+/-- `uint System.DateTime.DaysToYear(uint year)` -/
+def Compiled.System.DateTime.DaysToYear (year : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  let v1 : BitVec 32 := year - 1#32
+  let v2 : BitVec 32 := v1 / 100#32
+  .value ((((v1 * 1461#32) / 4#32) - v2) + (v2 / 4#32))
+
+/-- `void System.ThrowHelper.ThrowArgumentOutOfRange_BadYearMonthDay()` -/
+def Compiled.System.ThrowHelper.ThrowArgumentOutOfRange_BadYearMonthDay : Dotnet.Outcome Unit :=
+  .throws .argumentOutOfRange
+
+/-- `System.ReadOnlySpan<uint> System.DateTime.get_DaysToMonth365()` -/
+def Compiled.System.DateTime.get_DaysToMonth365 : Dotnet.Outcome (Array (BitVec 32)) :=
+  .value #[0#32, 31#32, 59#32, 90#32, 120#32, 151#32, 181#32, 212#32, 243#32, 273#32, 304#32, 334#32, 365#32]
+
+/-- `ulong System.DateTime.DateToTicks(int year, int month, int day)` -/
+def Compiled.System.DateTime.DateToTicks (year month day : BitVec 32) : Dotnet.Outcome (BitVec 64) :=
+  let next3 : Dotnet.Outcome (BitVec 64) :=
+    (Compiled.System.DateTime.IsLeapYear year).bind fun (r1 : Bool) =>
+      let v1 : BitVec 32 := month - 1#32
+      if r1 then
+        Compiled.System.DateTime.get_DaysToMonth366.bind fun (r2 : Array (BitVec 32)) =>
+          if month.toNat < r2.size then
+            if v1.toNat < r2.size then
+              let v2 : BitVec 32 := r2.getD v1.toNat 0#32
+              let next1 : Dotnet.Outcome (BitVec 64) :=
+                (Compiled.System.DateTime.DaysToYear year).bind fun (r3 : BitVec 32) =>
+                  .value ((((r3 + v2) + day) - 1#32).setWidth 64 * 864000000000#64)
+              if (r2.getD month.toNat 0#32 - v2).ult day then
+                Compiled.System.ThrowHelper.ThrowArgumentOutOfRange_BadYearMonthDay.bind fun (_ : Unit) =>
+                  next1
+              else next1
+            else .throws .indexOutOfRange
+          else .throws .indexOutOfRange
+      else
+        Compiled.System.DateTime.get_DaysToMonth365.bind fun (r4 : Array (BitVec 32)) =>
+          if month.toNat < r4.size then
+            if v1.toNat < r4.size then
+              let v3 : BitVec 32 := r4.getD v1.toNat 0#32
+              let next2 : Dotnet.Outcome (BitVec 64) :=
+                (Compiled.System.DateTime.DaysToYear year).bind fun (r5 : BitVec 32) =>
+                  .value ((((r5 + v3) + day) - 1#32).setWidth 64 * 864000000000#64)
+              if (r4.getD month.toNat 0#32 - v3).ult day then
+                Compiled.System.ThrowHelper.ThrowArgumentOutOfRange_BadYearMonthDay.bind fun (_ : Unit) =>
+                  next2
+              else next2
+            else .throws .indexOutOfRange
+          else .throws .indexOutOfRange
+  if year.slt 1#32 || ((9999#32).slt year || (month.slt 1#32 || ((12#32).slt month || day.slt 1#32))) then
+    Compiled.System.ThrowHelper.ThrowArgumentOutOfRange_BadYearMonthDay.bind fun (_ : Unit) =>
+      next3
+  else next3
+
+/-- `new System.DateTime(int year, int month, int day)` -/
+def Compiled.System.DateTime.new_int_int_int (year month day : BitVec 32) : Dotnet.Outcome Compiled.System.DateTime :=
+  (Compiled.System.DateTime.DateToTicks year month day).bind fun (r1 : BitVec 64) =>
+    .value { _dateData := r1 }
+
+/-- `int Diesis.Samples.FieldByField.OfOtherNumbers(int by, Diesis.Samples.Mixed& result)` -/
+def Compiled.Diesis.Samples.FieldByField.OfOtherNumbers («by» : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Mixed) :=
+  let next1 (hasValue : Bool) (value : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Mixed) :=
+    (Compiled.System.DateTime.new_int_int_int 2026#32 12#32 31#32).bind fun (r1 : Compiled.System.DateTime) =>
+      let v1 : BitVec 16 := «by».setWidth 16
+      let v2 : BitVec 32 := «by» ^^^ v1.setWidth 32
+      .value (0#32 + v2, {
+        None := Compiled.Diesis.Samples.NoStep.mk,
+        Letter := v1,
+        Day := «by» &&& 3#32,
+        Maybe := { hasValue := hasValue, value := value },
+        Both := { Item1 := v2, Item2 := (1#32).slt «by» },
+        Price := Dotnet.Decimal.ofInt64 («by».signExtend 64),
+        When := r1 })
+  if (5#32).slt «by» then
+    (Compiled.System.Nullable_of_int.new «by»).bind fun (r2 : Compiled.System.Nullable_of_int) =>
+      next1 r2.hasValue r2.value
+  else next1 false 0#32
+
+/-- `void Diesis.Samples.FieldByFieldOfReals.Cross(Diesis.Samples.Real3& left, Diesis.Samples.Real3& right, Diesis.Samples.Real3& result)` -/
+def Compiled.Diesis.Samples.FieldByFieldOfReals.Cross (left right : Compiled.Diesis.Samples.Real3) : Dotnet.Outcome Compiled.Diesis.Samples.Real3 :=
+  .value {
+    X := Dotnet.Double.sub (Dotnet.Double.mul left.Y right.Z) (Dotnet.Double.mul left.Z right.Y),
+    Y := Dotnet.Double.sub (Dotnet.Double.mul left.Z right.X) (Dotnet.Double.mul left.X right.Z),
+    Z := Dotnet.Double.sub (Dotnet.Double.mul left.X right.Y) (Dotnet.Double.mul left.Y right.X) }
+
+/-- `void Diesis.Samples.FieldByFieldOfReals.Cross(Diesis.Samples.Real3& left, Diesis.Samples.Real3& right, Diesis.Samples.Real3& result)` for calls in which `left` and `result` are different places, and `right` and `result` are different places -/
+def Compiled.Diesis.Samples.FieldByFieldOfReals.Cross.when (left right : Compiled.Diesis.Samples.Real3) (_apart1 : Dotnet.DifferentPlaces "left" "result") (_apart2 : Dotnet.DifferentPlaces "right" "result") : Dotnet.Outcome Compiled.Diesis.Samples.Real3 :=
+  Compiled.Diesis.Samples.FieldByFieldOfReals.Cross left right
+
+/-- `Diesis.Samples.Real3 Diesis.Samples.FieldByFieldOfReals.Crossed(Diesis.Samples.Real3 left, Diesis.Samples.Real3 right)` -/
+def Compiled.Diesis.Samples.FieldByFieldOfReals.Crossed (left right : Compiled.Diesis.Samples.Real3) : Dotnet.Outcome Compiled.Diesis.Samples.Real3 :=
+  Compiled.Diesis.Samples.FieldByFieldOfReals.Cross left right

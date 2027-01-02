@@ -182,10 +182,8 @@ theorem levelFact_is (j : M) (w : Compiled.Diesis.Rules.Fact) :
         let v3 : BitVec 32 := v2 * 2#32
         if v3.slt 0#32 then .throws .overflow
         else if j._levelFactCount.slt 0#32 then .throws .argumentOutOfRange
-        else
-          let v4 : Array Compiled.Diesis.Rules.Fact := Array.replicate v3.toNat { Info := 0#32, Left := 0#32, Right := 0#32, Subject := 0#32 }
-          if v2.ult j._levelFactCount || (BitVec.ofNat 32 v4.size).ult j._levelFactCount then .throws .argument
-          else next1 (Dotnet.copy j._levelFacts (0#32).toNat v4 (0#32).toNat j._levelFactCount.toNat)
+        else if v2.ult j._levelFactCount || v3.ult j._levelFactCount then .throws .argument
+        else next1 (Dotnet.copy j._levelFacts (0#32).toNat (Array.replicate v3.toNat { Info := 0#32, Left := 0#32, Right := 0#32, Subject := 0#32 }) (0#32).toNat j._levelFactCount.toNat)
       else next1 j._levelFacts) =
     pushed j._levelFacts noFact w j._levelFactCount fun a => (~~~j._levelFactCount, { j with _levelFacts := a, _levelFactCount := j._levelFactCount + 1#32 }) := rfl
 

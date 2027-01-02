@@ -55,8 +55,19 @@ internal static class ConditionText
     {
         if (arguments.Contains(null)) return null;
         // The object that a constructor makes has no name yet, and is not always among them.
-        if (method.IsConstructor) return CallText.Of(method, method.Parameters is [{ IsThis: true }, ..] && arguments.Length == method.Parameters.Count ? [.. arguments.Select(static a => a!)] : ["", .. arguments.Select(static a => a!)]);
-        return CallText.Of(method, [.. arguments.Select((a, i) => i == 0 && a!.Length == 0 && !method.IsStatic ? method.TypeName[(method.TypeName.LastIndexOf('.') + 1)..] : a!)]);
+        string[] given = [.. arguments.OfType<string>()];
+        if (method.IsConstructor && !(method.Parameters is [{ IsThis: true }, ..] && given.Length == method.Parameters.Count)) given = ["", .. given];
+        else if (!method.IsStatic && given is ["", ..]) given[0] = method.TypeName[(method.TypeName.LastIndexOf('.') + 1)..];
+        bool byTypes = CallText.ChoiceOf(method) == Choice.ByTypes;
+        for (int i = 0; i < given.Length; i++)
+        {
+            CodeParameter parameter = method.Parameters[i];
+            if (parameter.IsThis) continue;
+            // Only a variable can be given with `ref`, and nobody here knows whether this is one.
+            if (parameter.Way != ParameterWay.Value && (byTypes || parameter.Way != ParameterWay.In)) return null;
+            if (byTypes) given[i] = CodeText.WithType(given[i], parameter.IsTested ? "object" : CodeText.TypeOf(parameter.Type));
+        }
+        return CallText.Of(method, given);
     }
 
     private static string? Text(ModelValue value, Dictionary<ModelValue, string> known)

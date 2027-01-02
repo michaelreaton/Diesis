@@ -31,9 +31,9 @@ public static class ProofChecker
     /// recover when memory runs out: the process can end. For files you do not trust, run the
     /// command-line tool in a process of its own, with limits on time and memory.
     /// </remarks>
-    /// <param name="exportPath">The path of the export file.</param>
+    /// <param name="exportPath">The path of the export file. <c>gzip</c> may have compressed it.</param>
     /// <param name="options">What to report, and limits for the check.</param>
-    /// <exception cref="IOException">The file could not be opened or read.</exception>
+    /// <exception cref="IOException">The file could not be opened or read, or it is compressed and damaged.</exception>
     /// <exception cref="UnauthorizedAccessException">The file may not be read.</exception>
     /// <exception cref="ArgumentException">A name in <see cref="CheckOptions.Names"/> is not a well-formed Lean name.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The number of threads or the memory limit is not positive.</exception>

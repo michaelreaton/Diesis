@@ -41,6 +41,10 @@ The newest come first. Lines about speed are explained in [performance](performa
   A parameter has one name in the whole sentence, and `--given` takes it, too. A record is `new Price(0, "EUR")`, and an object that C# cannot make with these fields is told by them. `NO` could come with an `int?` that has no value and a
   `-1` in it, which .NET never makes: no example is like that now. And a method with a dictionary that has texts as keys ended `--propose` with an internal error, and gets its claim now. Our tests give every form to the C# compiler and run
   the examples.
+- **A call stands there only where C# takes this very method for it** ([294](https://github.com/michaelreaton/Diesis/issues/294)). With `IsFree(long x)` beside `IsFree(int x, bool isMember = false)`, C# takes the second one for `Shop.IsFree(0)`. So
+  the example is `Shop.IsFree((long)0)`. Where no such text is known, the sentence has words: `the method Shop.IsFree(int) with 0`. That is so for a method beside one with `[OverloadResolutionPriority]`, for a struct that C# would copy
+  before the call, and for a list that is given to a method with an array. A condition such as "x and y are different places" is always said, also in a claim about two `out` parameters and nothing else, and it names the right ones
+  when a parameter is called `self`. `--given "_x == 0"` asks which input is meant when two can be. And a method that returns nothing and has an `out bool ok` "leaves true in ok": it does not "return true".
 - **A `long` that is made of a condition** ([284](https://github.com/michaelreaton/Diesis/issues/284)). For `long x = n is 1 or 2 ? 1L : 0L;` the model took `x ^ 1L` for a number of 32 bits, and so `x & y` and `x | y` with another one
   like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
 - **A number that does not fit its type** ([285](https://github.com/michaelreaton/Diesis/issues/285), [288](https://github.com/michaelreaton/Diesis/issues/288)). A static constructor can use a class with `LayoutKind.Explicit` in which a
@@ -62,6 +66,7 @@ The newest come first. Lines about speed are explained in [performance](performa
 - **What the constructor of an exception does** ([305](https://github.com/michaelreaton/Diesis/issues/305)). A model says of an exception that it is thrown, and nothing of its constructor. So Diesis looked for what such a constructor must not do, and did not find everything:
   a `Source` or `HelpLink` that a class of its own overrides, a `struct` that is not written, and a `static` field that is written as if it belonged to the object. Now it is the other way round: a constructor is accepted when each of its
   instructions is one of those that are known to do nothing else. In the 99 libraries with which we count, the same 840 of 1,147 constructors are accepted as before.
+  Four forms of CIL that the C# compiler does not write are still open, such as an object of an `abstract` class: .NET throws another exception there than the model says.
 - **A message of .NET with one of your values in it** ([310](https://github.com/michaelreaton/Diesis/issues/310)). `ArgumentOutOfRangeException.ThrowIfGreaterThan(a, b)` and its relatives write both values into the message before they throw. For a type of your own that is its `ToString`, which can
   throw something else or change something, and the model did not say so. Such a call is refused now, and so is one with a `DateTime`, which the calendar of the culture may not have. With numbers, `bool`, `char`, enums and texts it has a model as before.
 - **A called method that puts back what it has changed** ([319](https://github.com/michaelreaton/Diesis/issues/319)). `static int Peek(Box a, Box b) { int old = a.It; a.It = 9; int seen = b.It; a.It = old; return seen; }` gives 9 when both are one box. It has
@@ -89,6 +94,11 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
 - An `out` struct that is filled field by field, as the code for vectors and matrices does it: `result.X = left.X + right.X; result.Y = …`. Where `result` could
   be the variable `left`, the theorem states that it is another one. 1,214 methods in 99 public libraries got a model by this. A struct in a local variable
   can be filled like that also in a method with `SkipLocalsInit`.
+
+**Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
+file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,
+so Diesis reads the frame of the format itself: the compressed part has to end where the checksum begins, and the checksum and the length have to fit. Where a compressed export comes from a pipe or a stream, the answer is DECLINED, with what to do.
+The tool from NuGet ended with an error of its own when the export came from a pipe, compressed or not. It reads a plain one now.
 
 ## Changes in 2.3.0
 

@@ -1034,7 +1034,7 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     public CodeAssembly Assembly { get; }
 
     /// <summary>What the file says of it. It is asked for each time, since it has a way into the file of its own, which stays when the file is closed.</summary>
-    private MethodDefinition Definition => Assembly.Metadata.GetMethodDefinition(Handle);
+    public MethodDefinition Definition => Assembly.Metadata.GetMethodDefinition(Handle);
 
     public MethodDefinitionHandle Handle { get; }
 
