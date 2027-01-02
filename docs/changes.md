@@ -13,7 +13,8 @@ The newest come first. Lines about speed are explained in [performance](performa
 - **Where a method catches the end of the memory, nothing of any length has a model.** .NET ends with an `OutOfMemoryException` when a text gets longer than 1,073,741,791 characters, or an array than
   2,147,483,591 elements. A model has no such limit. So a method with `try { return (a + b).Length; } catch (OutOfMemoryException) { return -1; }` had a model that never said `-1`, and our documents named
   this as known. Now such a method is refused when it makes a text, an array or a longer list in that `try`, or calls a method that does. That goes for `ToArray` of a span or a memory
-  that the method was given, too: both can show what is no array, and have more elements than any array. Short ones, such as `new int[4]`, and a `catch` for another exception keep their
+  that the method was given, too: both can show what is no array, and have more elements than any array. And it goes for `ToString` of an enum whose names have more than a million characters together
+  ([329](https://github.com/michaelreaton/Diesis/issues/329)). Short ones, such as `new int[4]`, and a `catch` for another exception keep their
   model. None of the 161,766 methods of 85 public libraries lost its model by it.
 
 **Please update if you prove C# methods with `ref`, `in`, `out` or spans.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does:

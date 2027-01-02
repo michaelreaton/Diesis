@@ -1173,37 +1173,17 @@ public sealed class HandWrittenCodeTests
             fault.CreateType();
 
             TypeBuilder user = module.DefineType("User", OnlyShared);
-            Catch("Use", code =>
+            Catch(user, "Use", typeof(int), code =>
             {
                 WriteName(code, code.DeclareLocal(typeof(DefaultInterpolatedStringHandler)), OpCodes.Ldarg_0);
-                code.Emit(OpCodes.Newobj, typeof(ArgumentException).GetConstructor([typeof(string)])!);
+                Write(code, [(OpCodes.Newobj, typeof(ArgumentException).GetConstructor([typeof(string)])!), OpCodes.Throw]);
             });
-            Catch("UseInAnException", code =>
-            {
-                code.Emit(OpCodes.Ldarg_0);
-                code.Emit(OpCodes.Newobj, constructor);
-            });
+            Catch(user, "UseInAnException", typeof(int), code => Write(code, [OpCodes.Ldarg_0, (OpCodes.Newobj, constructor), OpCodes.Throw]));
             user.CreateType();
 
             void WriteName(ILGenerator code, LocalBuilder text, OpCode number)
                 => Write(code, [(OpCodes.Ldloca, text), OpCodes.Ldc_I4_0, OpCodes.Ldc_I4_1, (OpCodes.Call, typeof(DefaultInterpolatedStringHandler).GetConstructor([typeof(int), typeof(int)])!),
                     (OpCodes.Ldloca, text), number, (OpCodes.Call, append), (OpCodes.Ldloca, text), (OpCodes.Call, typeof(DefaultInterpolatedStringHandler).GetMethod("ToStringAndClear")!)]);
-
-            void Catch(string name, Action<ILGenerator> make)
-            {
-                ILGenerator code = user.DefineMethod(name, Shared, typeof(int), [typeof(int)]).GetILGenerator();
-                LocalBuilder result = code.DeclareLocal(typeof(int));
-                code.BeginExceptionBlock();
-                make(code);
-                code.Emit(OpCodes.Throw);
-                foreach ((Type type, OpCode number) in ((Type, OpCode)[])[(typeof(OutOfMemoryException), OpCodes.Ldc_I4_2), (typeof(Exception), OpCodes.Ldc_I4_1)])
-                {
-                    code.BeginCatchBlock(type);
-                    Write(code, [OpCodes.Pop, number, (OpCodes.Stloc, result)]);
-                }
-                code.EndExceptionBlock();
-                Write(code, [(OpCodes.Ldloc, result), OpCodes.Ret]);
-            }
         }, (path, loaded) =>
         {
             foreach (string method in (string[])["Use", "UseInAnException"])
@@ -1213,6 +1193,61 @@ public sealed class HandWrittenCodeTests
                 else Assert.Equal(construct, Reason(path, "User." + method));
             }
         });
+
+    /// <summary>So <c>ToString()</c> of an enum, and of one that can be missing, asks for room too. Its 64 flags can have names that are together longer than a text may be.</summary>
+    [Theory]
+    [InlineData(20, false)]
+    [InlineData((1 << 20) + 1, true)]
+    public void The_text_of_an_enum_asks_for_room_when_its_names_can_be_long(int length, bool isRefused)
+        => Check(module =>
+        {
+            EnumBuilder names = module.DefineEnum("Names", TypeAttributes.Public, typeof(int));
+            names.DefineLiteral(new string('n', length), 1);
+            Type created = names.CreateType(), perhaps = typeof(Nullable<>).MakeGenericType(created);
+            MethodInfo ofAnObject = typeof(object).GetMethod("ToString")!, ofOneThatCanBeMissing = TypeBuilder.GetMethod(perhaps, typeof(Nullable<>).GetMethod("ToString")!);
+
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            AddAll("", created, (OpCodes.Ldarga, 0), (OpCodes.Constrained, created), (OpCodes.Callvirt, ofAnObject));
+            AddAll("Perhaps", perhaps, (OpCodes.Ldarga, 0), (OpCodes.Call, ofOneThatCanBeMissing));
+            AddAll("PerhapsByObject", perhaps, (OpCodes.Ldarga, 0), (OpCodes.Constrained, perhaps), (OpCodes.Callvirt, ofAnObject));
+            user.CreateType();
+
+            void AddAll(string name, Type takes, params object[] text)
+            {
+                MethodBuilder say = Method(user, "Say" + name, Shared, typeof(string), [takes], text);
+                Catch(user, "Use" + name, takes, code => Write(code, [.. text, OpCodes.Pop, OpCodes.Ldc_I4_3, OpCodes.Stloc_0]));
+                Catch(user, "Throw" + name, takes, code => Write(code, [.. text, (OpCodes.Newobj, typeof(ArgumentException).GetConstructor([typeof(string)])!), OpCodes.Throw]));
+                Catch(user, "Call" + name, takes, code => Write(code, [OpCodes.Ldarg_0, (OpCodes.Call, say), OpCodes.Pop, OpCodes.Ldc_I4_3, OpCodes.Stloc_0]));
+            }
+        }, (path, loaded) =>
+        {
+            object one = Enum.ToObject(loaded.GetType("Names", throwOnError: true)!, 1);
+            foreach (string name in (string[])["", "Perhaps", "PerhapsByObject"])
+            {
+                foreach ((string method, int gives, string what) in ((string, int, string)[])[("Use", 3, "a new text"), ("Throw", 1, "a new text"), ("Call", 3, "a call that makes a text or an array")])
+                {
+                    Assert.Equal(gives, Run(loaded, method + name, one));
+                    if (isRefused) Assert.Equal(what + " of any length where the end of the memory is caught", Reason(path, $"User.{method}{name}"));
+                    else Assert.Contains($".value {gives}#32", CompiledCodeTests.ModelsOf(path, $"User.{method}{name}").Write(), StringComparison.Ordinal);
+                }
+            }
+        });
+
+    /// <summary>A method that makes something, and catches the end of the memory with 2 and everything else with 1. What it gives is in its first variable.</summary>
+    private static void Catch(TypeBuilder user, string name, Type takes, Action<ILGenerator> make)
+    {
+        ILGenerator code = user.DefineMethod(name, Shared, typeof(int), [takes]).GetILGenerator();
+        LocalBuilder result = code.DeclareLocal(typeof(int));
+        code.BeginExceptionBlock();
+        make(code);
+        foreach ((Type type, OpCode number) in ((Type, OpCode)[])[(typeof(OutOfMemoryException), OpCodes.Ldc_I4_2), (typeof(Exception), OpCodes.Ldc_I4_1)])
+        {
+            code.BeginCatchBlock(type);
+            Write(code, [OpCodes.Pop, number, (OpCodes.Stloc, result)]);
+        }
+        code.EndExceptionBlock();
+        Write(code, [(OpCodes.Ldloc, result), OpCodes.Ret]);
+    }
 
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)
     {
