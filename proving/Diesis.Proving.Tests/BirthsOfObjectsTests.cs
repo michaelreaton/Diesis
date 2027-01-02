@@ -436,6 +436,31 @@ public class BirthsOfObjectsTests
             Assert.Equal(["Shop.Stock()", AnObject + "object"], UsesOf(folder, "Tests.Use", "Project"));
         });
 
+    /// <summary>No code of the test says that it runs, as with <c>[ModuleInitializer]</c>.</summary>
+    [Fact]
+    public void What_runs_when_the_test_is_loaded_is_in_its_list()
+        => TwinTypesTests.InAFolder(folder =>
+        {
+            MethodInfo stock = null!;
+            SaveProgram(folder, "Project", module =>
+            {
+                TypeBuilder type = module.DefineType("Shop", OnlyShared);
+                Method(type, "Stock", Shared, typeof(void), []);
+                stock = type.CreateType().GetMethod("Stock")!;
+            });
+            SaveProgram(folder, "Written", module =>
+            {
+                ILGenerator writer = module.DefineGlobalMethod(".cctor", Hidden | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, typeof(void), []).GetILGenerator();
+                writer.Emit(OpCodes.Call, stock);
+                writer.Emit(OpCodes.Ret);
+                module.CreateGlobalFunctions();
+                TypeBuilder type = module.DefineType("Tests", OnlyShared);
+                Method(type, "Use", Shared, typeof(void), []);
+                type.CreateType();
+            });
+            Assert.Equal(["Shop.Stock()"], UsesOf(folder, "Tests.Use", "Project"));
+        });
+
     /// <summary>It is in a library of another language, and nobody reads that one.</summary>
     [Fact]
     public void A_method_of_the_test_without_code_can_do_anything()
