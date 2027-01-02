@@ -64,7 +64,7 @@ Diesis needs this SDK. The Lean model of Diesis Largo is the same with both.
 
 **Diesis Largo refuses some export files that it accepted** ([297](https://github.com/michaelreaton/Diesis/issues/297)). In none of them was a theorem wrong, but Lean refuses them, and now
 [Largo](../proving/largo/DETAILS.md#the-answers) does too: a file that uses `Nat`, `False` or another basic constant and never declares it, a second `sorryAx`, a recursor whose counts are wrong where a
-type has nested types, and names of variables or in `all` that are not in the file. A safe declaration that uses a constructor or a recursor of an unsafe type, and an unknown word for
+type has nested types and the recursor doesn't say that it is unsafe, and names of variables or in `all` that are not in the file. A safe declaration that uses a constructor or a recursor of an unsafe type, and an unknown word for
 the safety of a definition, are now `rejected` and no longer `declined`.
 
 ## Changes in 2.3.0

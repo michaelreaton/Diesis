@@ -405,7 +405,8 @@ public sealed class ExportFile
             BigInteger indices = Number(r["numIndices"]);
             BigInteger before = Number(r["numParams"]) + motives + minors;
             // Each nested type has a recursor of its own, so there are as many motives as recursors. How many minor premises it brings is not in the file: the check finds the sum of the three.
-            if (Number(r["numParams"]) != parameters || motives != recursors.Length) throw new RejectedException("a recursor has other counts than its block");
+            // Lean does not look at a recursor that says it is unsafe, and how the sum is divided changes nothing that is checked here.
+            if (r.Truth("isUnsafe") != true && (Number(r["numParams"]) != parameters || motives != recursors.Length)) throw new RejectedException("a recursor has other counts than its block");
             if (!isNested) CheckCounts(r, parameters, motives, minors, indices, types, typeNames, constructors.Length);
             List<int> rules = [];
             foreach (Members rule in rulesOf[i])

@@ -157,6 +157,31 @@ public sealed class FileNamesTests : IDisposable
         Assert.Equal(expected == Verdict.Accepted ? "" : $"line {block + 1}: a recursor has other counts than its block", reason);
     }
 
+    /// <summary>
+    /// Lean does not look at a recursor that says it is unsafe (<c>leanchecker</c> passes over it), so what it says about its counts is no reason to reject the file.
+    /// Largo then asks what con-leche asks, whether the sum is right. And the mark excuses only the recursor that has it.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 1, 1, 4, Verdict.Accepted, "")]
+    [InlineData(1, 1, 2, 4, Verdict.Rejected, "declaration ")]
+    [InlineData(0, 1, 1, 4, Verdict.Rejected, "line ")]
+    public void OnlyTheSumOfTheCountsIsAskedOfARecursorThatSaysItIsUnsafe(int marked, int changed, int motives, int minors, Verdict expected, string where)
+    {
+        string[] lines = Lines("nested.ndjson");
+        int block = Block(lines, "Nested.Plant.seed");
+        JsonNode line = JsonNode.Parse(lines[block])!;
+        JsonNode recursors = line["inductive"]!["recs"]!;
+        Assert.Equal((2, 2, 3), (recursors.AsArray().Count, (int)recursors[changed]!["numMotives"]!, (int)recursors[changed]!["numMinors"]!));
+        recursors[marked]!["isUnsafe"] = true;
+        recursors[changed]!["numMotives"] = motives;
+        recursors[changed]!["numMinors"] = minors;
+        lines[block] = line.ToJsonString();
+
+        (Verdict verdict, string reason) = Check(lines);
+        Assert.Equal(expected, verdict);
+        Assert.StartsWith(where, reason, StringComparison.Ordinal);
+    }
+
     /// <summary>Lean says: Name not found 77. Nothing uses the name of a variable, so con-leche does not ask. The second way of writing a line is for the general reader.</summary>
     [Theory]
     [InlineData("""{"ie":2,"lam":{"binderInfo":"default","body":0,"name":$,"type":1}}""")]
