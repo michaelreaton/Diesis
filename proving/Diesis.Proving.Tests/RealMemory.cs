@@ -15,6 +15,7 @@ using System.Runtime;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text.RegularExpressions;
 
 namespace Diesis.Proving.Tests;
 
@@ -116,10 +117,15 @@ internal sealed partial class RealMemory(CodeLibrary library, Assembly loaded, i
 
     public bool IsBelow(string type, string above)
     {
-        if (TypeNamed(type) is not { } one || TypeNamed(above) is not { } other) throw new NotSupportedException($"whether {type} is {above}");
+        // Reflection makes no type of a pointer to a method. Beside all else it is a pointer as any other.
+        const string Pointer = "delegate*";
+        bool isBesideOther = type.Contains(Pointer, StringComparison.Ordinal) != above.Contains(Pointer, StringComparison.Ordinal);
+        if (Named(type) is not { } one || Named(above) is not { } other) throw new NotSupportedException($"whether {type} is {above}");
         // A model that asks this has the condition that there is no such object.
         if (other.IsInterface && !other.IsAssignableFrom(one) && one.IsAssignableTo(typeof(IDynamicInterfaceCastable))) throw new NotSupportedException("an object that says itself which interfaces it has");
         return other.IsAssignableFrom(one);
+
+        Type? Named(string name) => TypeNamed(isBesideOther ? Regex.Replace(name, @"delegate\*(?: \w+)?<[^<>]*>", "void*") : name);
     }
 
     // ---- what only the system knows -------------------------------------------------------

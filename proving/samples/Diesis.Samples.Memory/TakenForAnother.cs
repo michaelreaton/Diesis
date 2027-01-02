@@ -36,6 +36,8 @@ internal static unsafe class TakenForAnother
     [MethodImpl(MethodImplOptions.NoInlining)] private static bool IsOfFruit(Fruit[] all) => all.GetType() == typeof(Fruit[]);
     public static bool IsExactOfStructs(int n) => IsOfLoose(new Loose[n & 3]);
     [MethodImpl(MethodImplOptions.NoInlining)] private static bool IsOfLoose(Loose[] all) => all.GetType() == typeof(Loose[]);
+    public static int OfPointers(int n) { object all = new int*[n & 3]; return (all is object[] ? 1 : 2) + (all is uint*[] ? 10 : 20) + (all is int*[] ? 100 : 200); }
+    public static int OfFunctions(int n) { object all = new delegate*<int, int>[n & 3][]; return (all is object[] ? 1 : 2) + (all is object[][] ? 10 : 20); }
 }
 
 /// <summary>.NET clears no array of these that is asked for so, and nobody knows where the pointers in it lead.</summary>

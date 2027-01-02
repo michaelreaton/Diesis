@@ -256,6 +256,8 @@ internal sealed partial class MemoryTranslator
     {
         if (array is not { Kind: CilTypeKind.Array, Element: { } of } || above is not { Kind: CilTypeKind.Array, Element: { } wanted }) return false;
         if (CodeLibrary.IsOne(of, wanted)) return true;
+        // A pointer is no struct, and no object either.
+        if (IsPointer(of) || of.Called.Length > 0) return false;
         if (!CodeTypes.IsStruct(of) && !CodeTypes.IsStruct(wanted)) return IsBelow(of, wanted) || IsArrayLike(of, wanted);
         return WholeNumberOf(of) is { } number && number == WholeNumberOf(wanted);
     }
