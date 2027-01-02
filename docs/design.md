@@ -245,7 +245,7 @@ bit is set, so it never drops an argument that is used.
 The number of loose variables has 16 bits. From 65,535 on (`Node.Most`) the word holds the exact
 number instead of the set, together with its top bit, and `Node.LooseBVars` reads it from there
 (`LooseVariableTests`). An arena that has such a term no longer takes terms on the fastest road of
-the reader. The flags hold the four public traits (`HasFVar`, `HasMVar`, `HasLevelParam`,
+the reader. The flags hold the four traits (`HasFVar`, `HasMVar`, `HasLevelParam`,
 `HasLevelMVar`) and nothing else.
 
 During export loading, when `ExportReaderOptions.InternLoadedNodes` is `false` (the CLI default
@@ -723,7 +723,7 @@ After the memo it applies these rules in the order of
 Lean 4.36's `is_def_eq_core` and `lazy_delta_reduction`, with one comparison made earlier than
 Lean makes it, described after the list:
 
-The public `IsDefEq` first compares the two terms as written, apart from the names and
+`IsDefEq` first compares the two terms as written, apart from the names and
 annotations of their binders, which take no part in typing or reduction. The driver asks it about
 recursor types that an export annotates differently. An equal pair needs no evaluation, so the
 checker kept for outside questions is often never built. Any other pair, and any call with a
@@ -905,7 +905,7 @@ none, and it accepts all that Lean accepts. `ArgumentTypeAgreementTests` holds s
 The argument for proofs needs both applications to be well typed, so the marks are read only while a
 declaration's own type and value are checked (`CheckTypeAndValue`, on one thread and in a fork
 alike), where a term is compared only after it was inferred with every check, or is the type or
-the reduct of one that was. The public `IsDefEq`, the admission of an inductive type and the
+the reduct of one that was. `IsDefEq`, the admission of an inductive type and the
 driver's comparison of recursors compare every argument. The marks of a constant are a function
 of its record and of the records of the constants its type names, and a record never changes
 while the constant is in the environment, so they are kept by constant for the life of the
@@ -1931,7 +1931,7 @@ short by one.
      no scratch `ExprId` survives. The classic local context is not part of what is discarded.
      The call is made in the middle of work that holds terms over the variables already in it:
      `RuleMatches` then opened a stated recursor rule's binders one by one, compared each binder
-     type through the public `IsDefEq`, and compared the bodies as terms over the variables opened
+     type through `IsDefEq`, and compared the bodies as terms over the variables opened
      so far. (It compares whole terms now and opens nothing.) Emptying the context there gave the
      next binder the id of an earlier one, and a
      rule naming the wrong variable matched (found by review, 15 December 2026). The call now
@@ -2133,12 +2133,16 @@ and the forks of a checker read an environment that is frozen.
 
 **From outside.** Everything that checks, adds, registers or withdraws a constant is internal, as a
 whole type and not member by member. Another program checks with `ProofChecker` and `ProofSession` of
-`Diesis.Kernel`, which take text. Public in `Diesis.Core` and `Diesis.Load` is what reads the terms of an
-export and what makes terms, for programs that compare them, and `PublicSurfaceTests` lists every member.
-An export is handed out only after its check (`AcceptedExport.File`), so nothing made there can meet a
-check. Until January 2027 these classes were public, and a program could get a false theorem from them in several
-ways (found by review). Reflection, unsafe code, `Unsafe`, `MemoryMarshal` and an
-assembly that takes a name from an `InternalsVisibleTo` still get in, and no library can stop them.
+`Diesis.Kernel`, which take text. Public in `Diesis.Core` and `Diesis.Load` are only ways to read the terms of
+an export and to make terms, for programs that compare them, and `PublicSurfaceTests` lists every member.
+They take a number that is no term without a word where they only read, and give back something of no
+meaning. An export is handed out only after its check (`AcceptedExport.File`), so nothing made there can meet
+a check. The second kernel takes a whole file and leaves nothing out, and only a check makes its answer. One thing
+`AcceptedExport` does take from its caller: that the second kernel has accepted this very text before
+(`saidBefore`). The first kernel checks everything all the same. Until January 2027 these classes were public,
+and a program could get a false theorem from them in several ways (found by review). Reflection, unsafe code,
+`Unsafe`, `MemoryMarshal` and an assembly that takes a name from an `InternalsVisibleTo` still get in, and no
+library can stop them.
 
 So what the kernel asks of its caller, it asks of our own driver. Some of it the kernel checks
 (`NumberOfNothingTests`):

@@ -55,7 +55,10 @@ public sealed class AcceptedExport
     /// <summary>The file as it was read. Nobody may change it.</summary>
     public ExportFile File => _side.File;
 
-    /// <summary>Whether the second kernel, which shares no code with the first, has accepted every declaration too.</summary>
+    /// <summary>
+    /// Whether the second kernel, which shares no code with the first, has accepted every declaration too. Where the caller of <see cref="Check"/> gave <c>saidBefore</c>, this is what the caller
+    /// says and not what a check has found now. Neither says anything about the first kernel, which has checked every declaration in both cases.
+    /// </summary>
     public bool CheckedTwice { get; }
 
     /// <summary>What the second kernel said, or why it said nothing, for a person to read.</summary>

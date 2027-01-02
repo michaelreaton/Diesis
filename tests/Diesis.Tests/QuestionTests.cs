@@ -175,14 +175,35 @@ public sealed class QuestionTests : IDisposable
     public void A_structure_that_uses_itself_or_is_too_large_is_refused()
     {
         ProofSession session = OnPrelude();
-        foreach (Term field in new[] { Term.Constant("Loop"), Term.Arrow(Term.Constant("Loop"), Nat), Term.Type, Term.Number(1) })
+        foreach (Term field in new[] { Term.Type, Term.Number(1) })
         {
             var question = new Question();
             question.Structure("Loop", ("field", field));
             Assert.Equal((CheckVerdict.Rejected, "Loop"), (session.Check(question).Verdict, session.Check(question).FailedDeclaration));
         }
-        var twice = new Question();
-        Assert.Throws<ArgumentException>(() => twice.Structure("Two", ("a..b", Nat)));
+
+        // Here the question says no. The kernels up to 4.37 accept the one below an abbreviation that forgets it, as a type that uses itself.
+        Term loop = Term.Constant("Loop"), forgets = Term.Constant("forgets");
+        foreach (Term field in new[] { loop, Term.Arrow(loop, Nat), Term.Arrow(Nat, loop), Term.Constant("\u00abLoop\u00bb"), forgets[loop], Term.Let("n", Nat, Zero, _ => loop), forgets[Term.Projection("Loop", 0, Zero)] })
+            NothingIsLeft(question => question.Structure("Loop", ("good", Nat), ("field", field)));
+    }
+
+    /// <summary>A name is only wrong at the second field, when the type and the first field could stand there already.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("a..b")]
+    public void A_structure_with_a_wrong_name_leaves_nothing_behind(string name)
+        => NothingIsLeft(question => question.Structure("Two", ("good", Nat), (name, Nat)));
+
+    private void NothingIsLeft(Action<Question> add)
+    {
+        var question = new Question();
+        question.Definition("forgets", Term.Arrow(Term.Type, Term.Type), Term.Lambda("t", Term.Type, _ => Nat));
+        Assert.Throws<ArgumentException>(() => add(question));
+        question.Theorem("after", Equal(Nat, Zero, Zero), Refl(Nat, Zero));
+        CheckResult result = OnPrelude().Check(question);
+        Assert.Equal(CheckVerdict.Accepted, result.Verdict);
+        Assert.Equal(["after", "forgets"], result.Declarations.Keys.Order(StringComparer.Ordinal));
     }
 
     /// <summary>

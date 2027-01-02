@@ -89,6 +89,7 @@ public sealed class Question
     /// <param name="name">Its name, which the library must not have.</param>
     /// <param name="fields">The name and the type of each field. A type can use neither another field nor the structure itself.</param>
     /// <returns>The structure as a term for what follows.</returns>
+    /// <exception cref="ArgumentException">A name is not one of Lean, or the type of a field names the structure. The question then declares nothing more than before.</exception>
     public Term Structure(string name, params (string Name, Term Type)[] fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
@@ -105,6 +106,12 @@ public sealed class Question
         int type = Closed(Term.Type, nameof(fields)), makes = Closed(WithFields(asType: true, 0, [], _ => self), nameof(fields));
         int eliminates = Closed(Motive(motive => Term.Pi("mk", Case(motive), _ => Term.Pi("t", self, t => motive[t])), asType: true), nameof(fields));
         int rule = Closed(Motive(motive => Term.Lambda("mk", Case(motive), mk => WithFields(asType: false, 0, [], values => mk[values])), asType: false), nameof(fields));
+        // All that can be wrong is asked before the first declaration is written, so that no part of a structure stays in the question.
+        foreach ((string of, Term asks) in fields)
+        {
+            Declared(of.Length == 0 ? throw new ArgumentException("A field has no name.", nameof(fields)) : $"{name}.{of}", [], out _);
+            if (Names(asks, n)) throw new ArgumentException($"The type of the field {of} names {name} itself.", nameof(fields));
+        }
         string flags = LeanProfile.Renovated
             ? "\"hasEta\":true,\"hasLargeElim\":true,\"hasProjections\":true,\"isImpredicative\":false,\"isK\":false,\"isRec\":false"
             : "\"isRec\":false,\"isReflexive\":false";
@@ -132,6 +139,22 @@ public sealed class Question
     public override string ToString() => _lines.ToString();
 
     internal Stream OpenRead() => new MemoryStream(Encoding.UTF8.GetBytes(_lines.ToString()));
+
+    /// <summary>Whether a term has the constant of this name in it, in whatever way the name is written.</summary>
+    private bool Names(Term term, int constant)
+    {
+        var open = new Stack<Term>([term]);
+        var seen = new HashSet<Term>(ReferenceEqualityComparer.Instance);
+        while (open.TryPop(out Term? at))
+        {
+            if (!seen.Add(at)) continue;
+            if (at.Kind is Term.Shape.Constant or Term.Shape.Projection && Name(at.Name) == constant) return true;
+            if (at.First is { } first) open.Push(first);
+            if (at.Second is { } second) open.Push(second);
+            if (at.Third is { } third) open.Push(third);
+        }
+        return false;
+    }
 
     private void Line(string text) => _lines.Append(text).Append('\n');
 

@@ -122,13 +122,30 @@ public sealed class PublicSurfaceTests
         InductiveType.Type : ExprId
         """;
 
+    private const string SecondOne = """
+        SecondAnswer
+        SecondAnswer.Declaration : String
+        SecondAnswer.Declarations : Int32
+        SecondAnswer.Reason : String
+        SecondAnswer.Rules : String
+        SecondAnswer.Skipped : Int32
+        SecondAnswer.Stricter : String
+        SecondAnswer.Unfolded : IReadOnlyList<String>
+        SecondAnswer.Verdict : SecondVerdict
+        SecondKernel
+        SecondKernel.Check(Stream, CancellationToken) : SecondAnswer
+        SecondVerdict: Accepted, Rejected, CannotFinish
+        """;
+
     /// <summary>
     /// Before a line is added: can it lead into a check, or change something that a check has read? Whoever wants to check a file calls
-    /// <c>ProofChecker.Check</c> of <c>Diesis.Kernel</c>, and for more declarations on top of it <c>ProofSession.Check</c>.
+    /// <c>ProofChecker.Check</c> of <c>Diesis.Kernel</c>, and for more declarations on top of it <c>ProofSession.Check</c>. The second kernel takes a whole file and leaves nothing out, and nobody else
+    /// makes an answer of it.
     /// </summary>
     [Theory]
     [InlineData(typeof(ExprArena), Kernel)]
     [InlineData(typeof(ExportFile), Reader)]
+    [InlineData(typeof(Second.SecondKernel), SecondOne)]
     public void Everything_that_is_public_is_known(Type type, string known)
     {
         string[] listed = known.Split('\n'), found = [.. type.Assembly.GetTypes().Where(static t => t.IsVisible).SelectMany(Describe).Order(StringComparer.Ordinal)];
