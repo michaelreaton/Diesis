@@ -24,7 +24,7 @@ namespace Diesis;
 /// Lean's <c>replace_rec_fn</c> keeps the same map, keyed by object and offset, for one call.
 /// </para>
 /// </remarks>
-public sealed class TraversalMemo
+internal sealed class TraversalMemo
 {
     private const int MinSlots = 16;
 

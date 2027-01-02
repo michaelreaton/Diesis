@@ -30,7 +30,7 @@ namespace Diesis;
 /// Where a term names a declaration whose terms come later, there is no answer.
 /// </para>
 /// </remarks>
-public sealed class AdmissionCone
+internal sealed class AdmissionCone
 {
     private readonly ExprArena _arena;
     private readonly int[] _recordOf;

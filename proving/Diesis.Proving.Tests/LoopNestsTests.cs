@@ -87,13 +87,8 @@ public class LoopNestsTests
         }
         Assert.True(wrong.Count == 0, $"{wrong.Count}: {string.Join("\n", wrong.Take(8))}");
         Assert.True(compared > 15, $"only {compared} methods");
-        CompiledCodeSupport.WithExport(CompiledCodeSupport.LibraryExport, export =>
-        {
-            KernelTerms terms = CompiledCodeSupport.WithLoopsOfAtMost(3000, export.File, export.Checker);
-            CompiledCodeSupport.Declare(all.Structures, terms, export.File, export.Checker);
-            foreach (LeanDefinition model in all.Definitions)
-                export.Checker.AddDeclaration(ConstantKind.Definition, terms.Name(model.Name), [], terms.Of(model.Type), terms.Of(model.Value));
-        });
+        // Nothing is calculated here. The kernel checks the models themselves.
+        Assert.Empty(new KernelCalculation(all.Structures, all.Definitions, rounds: 3000).Wrong());
     }
 
     private static string? Refusal(CodeModels models, CilMethod method)

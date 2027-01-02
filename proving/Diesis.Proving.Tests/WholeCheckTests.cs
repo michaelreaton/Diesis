@@ -49,7 +49,7 @@ public class WholeCheckTests
                 ? constructor.Invoke([.. with, .. constructor.GetParameters().Skip(with.Length).Select(static p => p.DefaultValue)]) : throw new InvalidOperationException(type);
 
         private static object Call(object on, string method, params object?[] with)
-            => new RealCall(on.GetType().GetMethods().Single(m => m.Name == method && m.GetParameters().Length == with.Length)).Run([on, .. with]) is { Thrown: null, Result: { } result } ? result : throw new InvalidOperationException(method);
+            => new RealCall(on.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Single(m => m.Name == method && m.GetParameters().Length == with.Length)).Run([on, .. with]) is { Thrown: null, Result: { } result } ? result : throw new InvalidOperationException(method);
 
         private object Default => Enum.ToObject(TypeOf("BinderInfo"), 0);
 
@@ -86,7 +86,7 @@ public class WholeCheckTests
     [Fact]
     public void The_model_of_a_whole_check_ends_as_the_kernel_does()
     {
-        string path = typeof(TypeChecker).Assembly.Location;
+        string path = typeof(ExprArena).Assembly.Location;
         using CodeLibrary library = CodeLibrary.Beside(path);
         var world = new World(library, library.Open(path), CompiledCodeSupport.LoadCopy(LoadedCopies.New("a kernel"), path));
         object prop = world.Sort(world.Level(0)), n = world.Constant("N"), f = world.Constant("f"), a = world.Constant("a"), p = world.Constant("P");

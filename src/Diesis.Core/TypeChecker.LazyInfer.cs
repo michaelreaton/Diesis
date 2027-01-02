@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 
 namespace Diesis;
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private readonly struct MatchFrame(ExprId a, ExprId b, int depth, byte mode)
     {

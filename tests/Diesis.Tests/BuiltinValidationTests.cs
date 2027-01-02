@@ -240,8 +240,9 @@ public abstract class BuiltinValidationTestsBase(ValueKernelClassGuard guard) : 
     [Theory]
     [InlineData(ConstantKind.Axiom)]
     [InlineData(ConstantKind.Opaque)]
-    public void An_operation_that_is_not_a_definition_is_rejected(ConstantKind kind)
+    public void An_operation_that_is_not_a_definition_is_rejected(object ofKind)
     {
+        var kind = (ConstantKind)ofKind;
         var f = NewFixture();
         f.B.AddNat();
         ExprId add = f.B.AddValue;

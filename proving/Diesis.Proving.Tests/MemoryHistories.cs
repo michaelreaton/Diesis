@@ -9,9 +9,10 @@ namespace Diesis.Proving.Tests;
 
 /// <summary>What a run gives for a function of the library, and the same as a term of Lean. A test compares both.</summary>
 /// <param name="About">What was asked, for a reader.</param>
+/// <param name="Type">The type of the answer.</param>
 /// <param name="Asked">The question as a term: the function with the memory and what it is given.</param>
 /// <param name="Given">What the run gives.</param>
-internal sealed record MemoryAnswer(string About, LeanTerm Asked, LeanTerm Given);
+internal sealed record MemoryAnswer(string About, LeanTerm Type, LeanTerm Asked, LeanTerm Given);
 
 /// <summary>
 /// Random histories of a memory: objects are made, written, copied and forgotten, and in between it is asked what is there. The run and the library do all of it, each in its own way.
@@ -63,7 +64,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             {
                 UInt128[] given = [.. function.Arguments.Select(t => Some(t.Width))];
                 object got = ModelRunner.ResultOf(function, [.. given.Select(static g => (object)g)]) ?? throw new InvalidOperationException($"{function.Name} throws.");
-                yield return new MemoryAnswer($"{function.Name} {string.Join(' ', given)}", LeanSyntax.Of(values.Calculate(function, variables), [.. given.Select((g, k) => Bits(function.Arguments[k].Width, g))]), Bits(function.Result.Width, (UInt128)got));
+                yield return new MemoryAnswer($"{function.Name} {string.Join(' ', given)}", LeanSyntax.TypeOf(function.Result), LeanSyntax.Of(values.Calculate(function, variables), [.. given.Select((g, k) => Bits(function.Arguments[k].Width, g))]), Bits(function.Result.Width, (UInt128)got));
             }
         }
 
@@ -145,7 +146,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                     Do("overlaid", places);
                     // Of a cell with something in it that nobody knows, a kernel can read nothing. So what is asked is which bytes that are. Here they are zeros, and no other byte is.
                     ulong[] unknown = [.. Enumerable.Range(0, all).Select(static i => (ulong)i).Where(i => (UInt128)_memory.Calculate("read8", Plain([on, cell, i])) == 0)];
-                    _answers.Add(new MemoryAnswer($"overlaid {string.Join(' ', places)}", _term, unknown.Length == 0 ? term : TermOf(term, "forget", [on, cell, unknown[0], (ulong)unknown.Length])));
+                    _answers.Add(new MemoryAnswer($"overlaid {string.Join(' ', places)}", LeanSyntax.TypeOf(ModelType.Memory), _term, unknown.Length == 0 ? term : TermOf(term, "forget", [on, cell, unknown[0], (ulong)unknown.Length])));
                     (_memory, _term) = (known, term);
                 }
                 break;
@@ -199,7 +200,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
                     object[] places = [on, (ulong)to, random.Next(6) == 0 ? on + 1 : on, (ulong)from, (ulong)random.Next(1, (int)Count - Math.Max(from, to) + 1)];
                     Do("overlaidCells", places);
                     ulong[] unknown = [.. Enumerable.Range(0, (int)Count).Select(static i => (ulong)i).Where(i => (UInt128)_memory.Calculate("readObject", Plain([on, i])) == 0)];
-                    _answers.Add(new MemoryAnswer($"overlaidCells {string.Join(' ', places)}", _term, unknown.Length == 0 ? term : TermOf(term, "forgetSome", [on, unknown[0], (ulong)unknown.Length])));
+                    _answers.Add(new MemoryAnswer($"overlaidCells {string.Join(' ', places)}", LeanSyntax.TypeOf(ModelType.Memory), _term, unknown.Length == 0 ? term : TermOf(term, "forgetSome", [on, unknown[0], (ulong)unknown.Length])));
                     (_memory, _term) = (known, term);
                 }
                 (_memory, _term) = (begun, begin);
@@ -353,7 +354,7 @@ internal sealed class MemoryHistories(Random random) : IRunWorld
             object[] parts => Tuple([.. parts.Select(static p => Bits(64, (UInt128)p))]),
             _ => throw new InvalidOperationException($"{function} gives {got}"),
         };
-        _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Real r ? r.Bits : w is Names a ? string.Join(',', a.All) : w))}", Term(function, with), given));
+        _answers.Add(new MemoryAnswer($"{function} {string.Join(' ', with.Select(static w => w is Number n ? n.Value : w is Cells c ? c.Text : w is Real r ? r.Bits : w is Names a ? string.Join(',', a.All) : w))}", LeanSyntax.TypeOf(asked.Result), Term(function, with), given));
     }
 
     private LeanTerm Term(string function, object[] with) => TermOf(_term, function, with);

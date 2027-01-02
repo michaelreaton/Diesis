@@ -8,7 +8,7 @@ using System.IO;
 namespace Diesis.Cli;
 
 /// <summary>What a declaration must be for the gate. <see cref="Any"/> accepts every kind.</summary>
-public enum ExpectedKind
+internal enum ExpectedKind
 {
     Theorem,
     Definition,
@@ -25,7 +25,7 @@ public enum ExpectedKind
 /// The options of <c>--check-export</c> after the file name: the targets, the policy, the
 /// report, and the manifest. With none of them a run is a plain check, unchanged.
 /// </summary>
-public sealed class GateOptions
+internal sealed class GateOptions
 {
     /// <summary>Target names in the order given, as written.</summary>
     public List<string> Targets { get; } = [];

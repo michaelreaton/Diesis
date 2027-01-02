@@ -23,28 +23,49 @@ public enum SecondVerdict
     CannotFinish,
 }
 
-/// <summary>The answer of the second kernel.</summary>
-/// <param name="Verdict">What it says.</param>
-/// <param name="Declaration">The declaration at which it stopped, or null.</param>
-/// <param name="Reason">Why it stopped, or an empty text.</param>
-/// <param name="Rules">The version of Lean whose rules were used, such as 4.38, or null if none was chosen.</param>
-/// <param name="Declarations">How many declarations were checked.</param>
-/// <param name="Taken">How many of these were axioms, definitions and theorems whose terms were not looked at.</param>
-/// <param name="Skipped">How many were unsafe or partial, which Lean's replay leaves out too.</param>
-/// <param name="Unfolded">Operations on numerals the file defines in an unknown way. They were not computed but unfolded.</param>
-/// <param name="Stricter">
-/// What Diesis asks of a file and Lean does not, if the file breaks it. It has no part in the verdict.
-/// </param>
-public sealed record SecondAnswer(
-    SecondVerdict Verdict,
-    string? Declaration,
-    string Reason,
-    string? Rules,
-    int Declarations,
-    int Taken,
-    int Skipped,
-    IReadOnlyList<string> Unfolded,
-    string? Stricter = null);
+/// <summary>The answer of the second kernel. Only a check makes one.</summary>
+public sealed class SecondAnswer
+{
+    internal SecondAnswer(SecondVerdict verdict, string? declaration, string reason, string? rules, int declarations, int taken, int skipped, IReadOnlyList<string> unfolded, string? stricter)
+    {
+        Verdict = verdict;
+        Declaration = declaration;
+        Reason = reason;
+        Rules = rules;
+        Declarations = declarations;
+        Taken = taken;
+        Skipped = skipped;
+        Unfolded = unfolded;
+        Stricter = stricter;
+    }
+
+    /// <summary>What it says.</summary>
+    public SecondVerdict Verdict { get; }
+
+    /// <summary>The declaration at which it stopped, or null.</summary>
+    public string? Declaration { get; }
+
+    /// <summary>Why it stopped, or an empty text.</summary>
+    public string Reason { get; }
+
+    /// <summary>The version of Lean whose rules were used, such as 4.38, or null if none was chosen.</summary>
+    public string? Rules { get; }
+
+    /// <summary>How many declarations were checked.</summary>
+    public int Declarations { get; }
+
+    /// <summary>How many of these were axioms, definitions and theorems whose terms were not looked at. None, outside of our own tests.</summary>
+    internal int Taken { get; }
+
+    /// <summary>How many were unsafe or partial, which Lean's replay leaves out too.</summary>
+    public int Skipped { get; }
+
+    /// <summary>Operations on numerals the file defines in an unknown way. They were not computed but unfolded.</summary>
+    public IReadOnlyList<string> Unfolded { get; }
+
+    /// <summary>What Diesis asks of a file and Lean does not, if the file breaks it. It has no part in the verdict.</summary>
+    public string? Stricter { get; }
+}
 
 /// <summary>
 /// A second, small kernel for Lean 4 export files, written from Lean's own source. It shares no code
@@ -58,12 +79,17 @@ public static class SecondKernel
     /// <summary>Checks a whole export file.</summary>
     /// <param name="file">The file, read once from its present position.</param>
     /// <param name="cancel">Ends the check without an answer.</param>
+    /// <exception cref="IOException">The file could not be read to its end. That says nothing about the export, so there is no answer.</exception>
+    public static SecondAnswer Check(Stream file, CancellationToken cancel = default) => Check(file, termsToo: true, cancel);
+
+    /// <summary>For tests: a check that can leave something out. What it says then is no answer about the file.</summary>
+    /// <param name="file">The file, read once from its present position.</param>
     /// <param name="termsToo">
     /// Whether the terms of axioms, definitions and theorems are checked. Without it only their names and
     /// universe parameters are, and everything about inductive types, recursors, quotients and arithmetic.
     /// </param>
-    /// <exception cref="IOException">The file could not be read to its end. That says nothing about the export, so there is no answer.</exception>
-    public static SecondAnswer Check(Stream file, bool termsToo = true, CancellationToken cancel = default)
+    /// <param name="cancel">Ends the check without an answer.</param>
+    internal static SecondAnswer Check(Stream file, bool termsToo, CancellationToken cancel = default)
     {
         ArgumentNullException.ThrowIfNull(file);
         SecondAnswer? answer = null;
@@ -138,7 +164,7 @@ public static class SecondKernel
             replay?.Done ?? 0,
             replay?.Taken ?? 0,
             replay?.Skipped ?? 0,
-            run?.Known.Unverified.ToArray() ?? [],
+            [.. run?.Known.Unverified ?? []],
             replay?.Stricter);
     }
 
