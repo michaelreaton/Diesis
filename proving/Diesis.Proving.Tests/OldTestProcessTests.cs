@@ -122,6 +122,11 @@ public class OldTestProcessTests
         Assert.Contains("the types that it loads was lost", Assert.Throws<CodeNotReadException>(() => OldTestRun.Between(told, 7, 9)).Message, StringComparison.Ordinal);
     }
 
+    /// <summary>To say what it has seen, the process runs methods of its own. They are not of the test.</summary>
+    [Fact]
+    public void What_the_process_itself_runs_is_not_in_its_answer()
+        => Assert.DoesNotContain(typeof(OldTestProcess).Assembly.Location, OldTestProcess.Run(Old("SignThroughHelpers"), "").Modules.Select(static m => m.Path));
+
     /// <summary>What was read from a copy that is gone can be anything. Empty is the place of an assembly from bytes.</summary>
     [Theory]
     [InlineData("a b", "a b c", null)]

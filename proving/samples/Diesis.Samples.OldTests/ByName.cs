@@ -144,9 +144,10 @@ internal static class ByName
 
     private sealed class Graded(int number)
     {
-        public int Number => number + (int)_grade;
+        public int Number => number;
 
-        private readonly Grade _grade = number < 0 ? Grade.High : Grade.Low;
+        /// <summary>No code that runs names the type of it. For the size of the object .NET loads it.</summary>
+        public Grade Grade { get; set; }
     }
 
     private readonly struct Two(int number, string text)

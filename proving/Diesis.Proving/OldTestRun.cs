@@ -383,12 +383,14 @@ internal static class OldTestRun
         [RequiresUnreferencedCode(Changed)]
         private OldTestAnswer Answer(Assembly[] before)
         {
+            // To look at the types runs methods of this class and not of the test. So this comes first.
+            Compiled[] all = [.. _all];
             OldTestType[] types = LoadedTypes();
             var modules = new List<OldTestModule>();
             var ran = new List<OldTestMethod>();
             // What listens here, and what makes the object and calls the test, is not of the test.
             string[] own = [.. new[] { typeof(OldTestRun), typeof(OldTestObject), typeof(OldTestModule), typeof(OldTestQuestion), typeof(StillGoingOn) }.Select(static t => t.FullName!)];
-            foreach (IGrouping<ulong, Compiled> part in _all.ToArray().Where(m => !m.IsDynamic && !own.Contains(m.Type.Split('+')[0])).Distinct().GroupBy(static m => m.Module))
+            foreach (IGrouping<ulong, Compiled> part in all.Where(m => !m.IsDynamic && !own.Contains(m.Type.Split('+')[0])).Distinct().GroupBy(static m => m.Module))
             {
                 if (!_modules.TryGetValue(part.Key, out OldTestModule? module))
                 {
