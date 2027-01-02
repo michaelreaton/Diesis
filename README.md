@@ -39,7 +39,7 @@ Diesis finds an amount for which it is wrong, and proves it right for every amou
 <p align="center"><sub>The output of a real run (<a href="proving/scripts/record-demo.py">script</a>)</sub></p>
 
 Diesis is two things in one tool: **a prover for C# methods**, and the **independent proof checker for
-[Lean 4](https://lean-lang.org/)** that it stands on, which checks all of Mathlib in 13 seconds.
+[Lean 4](https://lean-lang.org/)** that it stands on, which checks all of Mathlib in 14 seconds.
 
 > [!IMPORTANT]
 > Please update to 2.3.0. Some models of C# methods in all versions before it [did not say what .NET does](docs/changes.md#changes-in-230). Versions 2.0.0 to 2.1.1 can also accept a proof of `False` from a
@@ -276,7 +276,7 @@ CheckResult result = ProofChecker.Check("proof.ndjson",
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/mathlib-dark.svg">
-  <img alt="Seconds to check all of Mathlib. Lean's kernel with one thread: 649. Diesis: 59 of processor time over eight threads, and 13 on the clock." src="docs/images/mathlib-light.svg" width="816">
+  <img alt="Seconds to check all of Mathlib. Lean's kernel with one thread: 649. Diesis: 59 of processor time over eight threads, and 14 on the clock." src="docs/images/mathlib-light.svg" width="816">
 </picture>
 
 <a id="lean-kernel-arena-benchmarks"></a><a id="published-mathlib-results"></a><a id="measured-results"></a>
@@ -284,10 +284,10 @@ CheckResult result = ProofChecker.Check("proof.ndjson",
 <!-- the Arena: written by scripts/update-reports.py -->
 Both are official results of the [Lean Kernel Arena](https://arena.lean-lang.org/) for the same exported file, on
 Lean 4.38.0-rc1 and the same type of machine, from runs on different days:
-[Diesis 2.1.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103) on 28 December 2026,
+[Diesis 2.3.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/53167043392/job/164645439625) on 1 January 2027,
 [Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December 2026.
 
-In that Arena, **Diesis 2.1.0 placed 5th of 44** on 1 January 2027 and gave the expected verdict on all 503 tests that have one.
+In that Arena, **Diesis 2.3.0 placed 5th of 45** on 2 January 2027 and gave the expected verdict on 504 of the 505 tests that have one. It declined one test that comes from a newer Lean than 4.38.0-rc1, the version it reads.
 The first four have no wrong verdict either and use fewer instructions; by time on the clock, ten other checkers without a wrong verdict are faster.
 [The ranking and all figures](docs/arena.md)
 <!-- end of the Arena -->

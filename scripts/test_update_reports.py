@@ -53,6 +53,34 @@ class ArenaTests(unittest.TestCase):
             with self.assertRaises(update["Unfit"], msg=test):
                 update["keep"](arena, {})
 
+    def newer(self, test="bad", lean="4.39.0-nightly-2026-12-20", status="declined", said="BadHeader at line 1: Expected Lean 4.38.0-rc1 (4b0b4e96) with lean4export 3.2.0."):
+        arena = small()
+        next(t for t in arena["tests"] if t["name"] == test)["lean_version"] = lean
+        next(r for r in arena["results"] if r["checker"] == "diesis" and r["test"] == test).update(status=status, stdout=f"Reading /home/runner/{test}.ndjson ...\nDECLINED  the export is in a format this checker does not read: {said}\n")
+        return arena
+
+    def test_a_test_from_a_newer_lean_may_be_declined_and_the_pages_say_so(self):
+        arena = self.newer()
+        arena["tests"].append({"name": "bad2", "outcome": "reject", "lean_version": "4.38.0-rc1"})
+        arena["results"] += [{**r, "test": "bad2", "status": "rejected"} for r in arena["results"] if r["test"] == "bad"]
+        new = update["keep"](arena, {})
+        self.assertEqual(new["declined"], {"accept": 0, "reject": 1, "either": 0})
+        self.assertIn("gave the expected verdict on 4 of the 5 tests that have one. It declined one test that comes from a newer Lean than 4.38.0-rc1, the version it reads.", update["in_readme"](new))
+        ranking = update["in_ranking"](new)
+        for words in ("on 4 of the 5 tests that have one: it accepted\nall 3 valid files and rejected 1 of the 2 invalid ones. It declined one test", "accepted all 3 valid inputs and rejected 1 of the 2 invalid\n", "There was one decline, and no timeout."):
+            self.assertIn(words, ranking)
+        self.assertIn("It gave no wrong verdict. It declined one test that comes from a newer Lean", update["in_package"](new))
+        for page in (update["in_readme"](new), ranking, update["in_package"](new)):
+            self.assertNotRegex(page, r"every (in)?valid|declined none|no declines")
+
+    def test_only_the_reason_that_diesis_gave_excuses_a_declined_test(self):
+        odd = self.newer(test="odd")
+        self.assertEqual(update["keep"](odd, {})["declined"], {"accept": 0, "reject": 0, "either": 1})
+        for arena in (self.newer(test="odd", status="timeout"), self.newer(test="odd", status="error"), self.newer(test="odd", said="the budget ran out"), self.newer(test="odd", lean="4.38.0-rc1"), self.newer(test="odd", lean="4.37.1"),
+                      self.newer(test="odd", said="BadHeader at line 1: Expected Lean 4.37.1 (4b0b4e96) with lean4export 3.2.0."), self.newer(test="odd", lean="[4.39.0](https://example.org)"), self.newer(status="accepted"), self.newer(test="mathlib")):
+            with self.assertRaises(update["Unfit"]):
+                update["keep"](arena, {})
+
     def test_nothing_is_written_from_results_that_are_not_whole(self):
         def less(arena):
             arena["results"].pop()
