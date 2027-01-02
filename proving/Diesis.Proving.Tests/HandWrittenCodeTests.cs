@@ -456,7 +456,7 @@ public sealed class HandWrittenCodeTests
             Assert.All(found, static line => Assert.Equal("Same", line[0]));
             Assert.Equal([.. known.Concat(unknown).Select(static m => $"Cleared.{m}(int)").Order(StringComparer.Ordinal), .. known.Select(static m => $"User.{m}(int)")], found.Select(static line => line[1].Split(' ')[1]).Order(StringComparer.Ordinal));
             Assert.All(unknown, method => Assert.Equal("a variable that is read before it is written", Reason(path, "User." + method)));
-        });
+        }, isLoadedFrom: true);
 
     /// <summary>
     /// What was there before need not even be a value of its type: a <c>bool</c> can be neither true nor false, and a date can have an offset that ends the process of whoever prints it. A method that asks a <c>bool</c> for both
@@ -590,7 +590,7 @@ public sealed class HandWrittenCodeTests
             Assert.All(found, static line => Assert.Equal("Same", line[0]));
             Assert.Equal([.. known.Concat(unknown).Select(static m => "Cleared." + m).Concat(known.SelectMany(static m => (string[])["Out." + m, "User." + m])).Order(StringComparer.Ordinal)],
                 found.Select(static line => line[1].Split(' ')[1].Split('(')[0]).Where(static m => m.Split('.')[0] is "Cleared" or "User" or "Out").Order(StringComparer.Ordinal));
-        });
+        }, isLoadedFrom: true);
 
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>
     private static ModuleBuilder Second(ModuleBuilder module) => new PersistedAssemblyBuilder(new AssemblyName(module.Assembly.GetName().Name!), typeof(object).Assembly).DefineDynamicModule("Written");
@@ -1247,20 +1247,14 @@ public sealed class HandWrittenCodeTests
 
     private static string Reason(string path, string method) => Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, method)).Construct;
 
-    private static void Check(Action<ModuleBuilder> write, Action<string, Assembly> check)
-    {
-        var written = new PersistedAssemblyBuilder(new AssemblyName("Written"), typeof(object).Assembly);
-        write(written.DefineDynamicModule("Written"));
-        string path = Path.Combine(Directory.CreateTempSubdirectory().FullName, "Written.dll");
-        var context = LoadedCopies.New("Written");
-        try
+    /// <param name="write">Writes the types.</param>
+    /// <param name="check">Gets the file, and the library loaded from a copy of it.</param>
+    /// <param name="isLoadedFrom">Whether the check loads the library from the file itself, as the comparison with .NET does.</param>
+    private static void Check(Action<ModuleBuilder> write, Action<string, Assembly> check, bool isLoadedFrom = false)
+        => TwinTypesTests.InAFolder(folder =>
         {
-            written.Save(path);
-            check(path, CompiledCodeSupport.LoadCopy(context, path));
-        }
-        finally
-        {
-            Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
-        }
-    }
+            TwinTypesTests.Save(folder, new AssemblyName("Written"), write);
+            string path = Path.Combine(folder, "Written.dll");
+            check(path, CompiledCodeSupport.LoadCopy(LoadedCopies.New("Written"), path));
+        }, isLoadedFrom);
 }

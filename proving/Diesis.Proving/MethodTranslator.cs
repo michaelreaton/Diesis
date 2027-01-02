@@ -782,27 +782,49 @@ internal sealed partial class MethodTranslator
         }
     }
 
-    /// <summary>
-    /// Whether two places can be one, or one of them be in the other. Behind <c>ref</c>, <c>in</c>, <c>out</c> and a span is something that is somewhere else, so two of these can be one unless there is a reason why not. An array or
-    /// an object is known by its type, and so is the array or the text behind a memory.
-    /// </summary>
-    private bool MayMeet(Reached a, Reached b)
+    /// <summary>What something that a method reaches can be over, as far as its type in the code says it. Whoever asks whether two things can be in one place asks this, and nothing else about what kind of thing each is.</summary>
+    internal enum Ground
     {
-        LoadedTypes types = _method.Assembly.Library.LoadedTypes;
-        if (Anywhere(a) is { } one && Anywhere(b) is { } other) return types.MayShareBytes(one, other);
-        // Only a reference or a span leads into a box. It is no array and in no other object.
-        if (a.IsInABox || b.IsInABox) return false;
-        return (!a.IsWithin && !b.IsWithin && CodeTypes.MayBeOne(a.Type, b.Type) && !CodeTypes.AreApart(a.Code, b.Code)) || MayLead(a, b) || MayLead(b, a);
+        /// <summary>Nobody has said what it can be over. So it can be over everything.</summary>
+        Unknown,
 
-        static CilType? Anywhere(Reached there) => there.IsWithin ? there.Code : CodeTypes.ElementOfSpan(there.Code);
+        /// <summary>
+        /// A value, or several one behind the other, that can be anywhere: in a variable, a field, an element, an <c>object</c>, or a type in which two fields lie over each other. So it is with <c>ref</c>, <c>in</c> and <c>out</c>, and with a
+        /// span. And so it is with a memory: a <c>MemoryManager&lt;T&gt;</c> gives one over whatever a span can be over.
+        /// </summary>
+        Anywhere,
 
-        bool MayLead(Reached from, Reached to)
+        /// <summary>The number or struct in an <c>object</c>. Nothing is around it there, and it is in no array and in no object of another class.</summary>
+        InABox,
+
+        /// <summary>An array, a list, a dictionary or an object, with the elements and fields of its type and nothing else.</summary>
+        Itself,
+    }
+
+    /// <summary>What something can be over, and the type of the value there. For a span and a memory that is the type of an element.</summary>
+    internal static (Ground Ground, ModelType Type, CilType Code) GroundOf(bool isWithin, bool isInABox, ModelType type, CilType code)
+    {
+        if (isInABox) return (Ground.InABox, type, code);
+        if (isWithin) return (Ground.Anywhere, type, code);
+        if (CodeTypes.ElementShown(code) is { } element && type.Element is { } shown) return (Ground.Anywhere, shown, element);
+        bool isKnown = code.Kind == CilTypeKind.Array || code.Dimensions > 0 || CodeTypes.ElementOfList(code) is not null || CodeTypes.PairOfDictionary(code) is not null || type.Record is { IsObject: true };
+        return (isKnown ? Ground.Itself : Ground.Unknown, type, code);
+    }
+
+    /// <summary>Whether two places can be one, or one of them be in the other.</summary>
+    private bool MayMeet(Reached a, Reached b) => MayMeet(_method.Assembly.Library.LoadedTypes, GroundOf(a.IsWithin, a.IsInABox, a.Type, a.Code), GroundOf(b.IsWithin, b.IsInABox, b.Type, b.Code));
+
+    internal static bool MayMeet(LoadedTypes types, (Ground Ground, ModelType Type, CilType Code) a, (Ground Ground, ModelType Type, CilType Code) b)
+    {
+        return (a.Ground, b.Ground) switch
         {
-            (ModelType Type, CilType Code) whole = (to.Type, to.Code);
-            bool isInArray = !from.IsWithin && CodeTypes.ElementOfMemory(from.Code) is not null;
-            return (from.IsWithin ? (from.Type, from.Code) : CodeTypes.ElementShown(from.Code) is { } element ? (from.Type.Element!, element) : ((ModelType, CilType)?)null) is { } shown
-                && (to.IsWithin ? CodeTypes.MayLeadTo(types, whole, shown, isInArray) : CodeTypes.MayLeadInto(types, whole, shown, isInArray));
-        }
+            (Ground.Unknown, _) or (_, Ground.Unknown) => true,
+            (Ground.Itself, Ground.Itself) => CodeTypes.MayBeOne(a.Type, b.Type) && !CodeTypes.AreApart(a.Code, b.Code),
+            (Ground.Itself, Ground.InABox) or (Ground.InABox, Ground.Itself) => false,
+            (Ground.Itself, _) => CodeTypes.MayLeadInto(types, (a.Type, a.Code), (b.Type, b.Code)),
+            (_, Ground.Itself) => CodeTypes.MayLeadInto(types, (b.Type, b.Code), (a.Type, a.Code)),
+            _ => types.MayShareBytes(a.Code, b.Code),
+        };
     }
 
     /// <summary>

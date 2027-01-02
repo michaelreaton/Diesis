@@ -143,19 +143,14 @@ public sealed class FieldByFieldTests
         string[] known = Found(path, All);
         Assert.Equal(12, known.Length);
         Assert.All(known, static line => Assert.StartsWith("Same\t", line, StringComparison.Ordinal));
-        string folder = Directory.CreateTempSubdirectory("diesis-out-").FullName;
-        try
+        TwinTypesTests.InAFolder(folder =>
         {
             string marked = Path.Combine(folder, Path.GetFileName(path));
             File.WriteAllBytes(marked, WithTheMarkOfOut(File.ReadAllBytes(path), "NotEachField"));
             string[] found = Found(marked, All);
             Assert.Equal(known.Length, found.Length);
             Assert.All(found, static line => Assert.True(line.StartsWith("Refused\t", StringComparison.Ordinal) && line.EndsWith("\t" + Unwritten, StringComparison.Ordinal), line));
-        }
-        finally
-        {
-            Directory.Delete(folder, recursive: true);
-        }
+        }, isLoadedFrom: true);
     }
 
     /// <summary>Puts the mark of <c>out</c> on each <c>ref result</c> of a class. It is a number in the table of the parameters.</summary>
@@ -181,7 +176,7 @@ public sealed class FieldByFieldTests
         return Assert.Throws<NotModeledException>(() => CodeModels.ModelOf(Assert.Single(CodeModels.Find(library.Open(path), method)))).Construct;
     }
 
-    /// <summary>What the comparison with .NET says about each method with this in its name.</summary>
+    /// <summary>What the comparison with .NET says about each method with this in its name. It loads the library from its file, so the folder of one that a test makes is <c>isLoadedFrom</c>.</summary>
     internal static string[] Found(string assembly, string only)
     {
         string report = Path.GetTempFileName();
