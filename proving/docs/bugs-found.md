@@ -3,12 +3,12 @@
 What the search for bugs in public .NET libraries with Diesis has found so far. Each line links to the public report, which has a small
 example. We repeated each bug in the running library, in its newest version of that day, before reporting it.
 
-So far there are 21 reports. Nine are repaired, six of them in a version that is out, and one more is confirmed. For four of the other eleven, somebody has
+So far there are 21 reports. Nine are repaired, six of them in a version that is out, and one more is confirmed. For six of the other eleven, somebody has
 proposed a repair. We tried each repair that is out with the example of its report and with many other inputs, and found nothing wrong any more.
 
 **State** says what the maintainers have answered: *open* means that nobody has confirmed the report yet, *confirmed* that a maintainer
 agrees, *repaired* that the repair is in their source, *released* that a version with it is out, and *declined* that they see it as intended.
-Last looked at for version 2.3.0, on 1 January 2027.
+Last looked at for version 2.3.0, on 2 January 2027.
 
 ## Found in a model that Diesis wrote
 
@@ -30,7 +30,7 @@ the same wrong answer.
 |---|---|---|---|
 | DNTPersianUtils.Core | [The next Tuesday, or any other day, is always a Saturday](https://github.com/VahidN/DNTPersianUtils.Core/issues/120) | 27 Dec 2026 | [released](https://www.nuget.org/packages/DNTPersianUtils.Core/7.1.2) in 7.1.2 on 28 Dec |
 | moment.net | [Adding five business days to a Saturday or Sunday gives a day on a weekend](https://github.com/bolorundurowb/moment.net/issues/34) | 27 Dec 2026 | open |
-| DateTimeExtensions | [Rounding up moves a time that is already round](https://github.com/joaomatossilva/DateTimeExtensions/issues/296) | 27 Dec 2026 | open |
+| DateTimeExtensions | [Rounding up moves a time that is already round](https://github.com/joaomatossilva/DateTimeExtensions/issues/296) | 27 Dec 2026 | open. A [repair](https://github.com/joaomatossilva/DateTimeExtensions/pull/300) is proposed |
 | Exceptionless.DateTimeExtensions | [Rounding up moves a time that is already round](https://github.com/exceptionless/Exceptionless.DateTimeExtensions/issues/184) | 27 Dec 2026 | confirmed: marked as a bug with priority p0. A [repair](https://github.com/exceptionless/Exceptionless.DateTimeExtensions/pull/186) is proposed |
 | Horseshoe.NET | [An age is one year too low on the birthday itself](https://github.com/route595/Horseshoe.NET/issues/1) | 27 Dec 2026 | open |
 | Orbital7.Extensions | [The closest weekday is never found, and rounding up to a quarter of an hour can go back in time](https://github.com/orbital7/orbital7.extensions/issues/3) | 27 Dec 2026 | [released](https://www.nuget.org/packages/Orbital7.Extensions/11.0.1) in 11.0.1 on 28 Dec |
@@ -45,7 +45,7 @@ Diesis did not find them: for several of these methods it has no model.
 | Library | What happens | Reported | State |
 |---|---|---|---|
 | NPOI | [`DAYS` is one day short across the end of daylight saving time](https://github.com/nissl-lab/npoi/issues/2076) | 27 Dec 2026 | [repaired](https://github.com/nissl-lab/npoi/pull/2077) on 29 Dec |
-| ClosedXML | [`MID` returns nothing when it starts at the last character](https://github.com/ClosedXML/ClosedXML/issues/2925) | 27 Dec 2026 | open |
+| ClosedXML | [`MID` returns nothing when it starts at the last character](https://github.com/ClosedXML/ClosedXML/issues/2925) | 27 Dec 2026 | open. A [repair](https://github.com/ClosedXML/ClosedXML/pull/2926) is proposed |
 | NodaMoney | [Splitting an amount gives very unequal shares, and the last one can be negative](https://github.com/RemyDuijkeren/NodaMoney/issues/126) | 27 Dec 2026 | open. A [repair](https://github.com/RemyDuijkeren/NodaMoney/pull/128) is proposed |
 | NodaMoney | [A currency that is not registered ends the program with a stack overflow](https://github.com/RemyDuijkeren/NodaMoney/issues/127) | 27 Dec 2026 | open |
 | Math.NET Numerics | [The variance of an `int[]` overflows for ordinary values](https://github.com/mathnet/mathnet-numerics/issues/1177) | 27 Dec 2026 | open. A [repair](https://github.com/mathnet/mathnet-numerics/pull/1180) is proposed |
