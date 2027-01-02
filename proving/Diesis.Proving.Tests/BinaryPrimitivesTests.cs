@@ -215,7 +215,7 @@ internal static class ProposedBinaryPrimitives
 
     public static bool RefusedTryWriteSingle(byte[] data, float value) => BinaryPrimitives.TryWriteSingleBigEndian(data, value);
 
-    public static void RefusedWriteSlice(byte[] data, int value) => BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(1), value);
+    public static void WriteSlice(byte[] data, int value) => BinaryPrimitives.WriteInt32BigEndian(data.AsSpan(1), value);
 
     public static int RefusedAliasedWrite(Span<byte> dst, ReadOnlySpan<byte> src)
     {
@@ -319,6 +319,8 @@ public class BinaryPrimitivesTests
         CheckWrite(nameof(ProposedBinaryPrimitives.WriteI128), nameof(ProposedBinaryPrimitives.TryWriteI128), new Int128(0x8182838485868788ul, 0x090A0B0C0D0E0F10ul), 16);
         CheckWrite(nameof(ProposedBinaryPrimitives.WriteU128), nameof(ProposedBinaryPrimitives.TryWriteU128), new UInt128(0x0102030405060708ul, 0x9192939495969798ul), 16);
 
+        CheckAgrees(nameof(ProposedBinaryPrimitives.WriteSlice), [.. buffers.Select(static b => new object[] { b, 0x01020384 })], expectedThrows: buffers.Count(static b => b.Length < 5));
+
         void CheckWrite(string writeMethod, string tryWriteMethod, object value, int needBytes)
         {
             object[][] cases = [.. buffers.SelectMany(b => new object[][] { [b, value, false], [b, value, true] })];
@@ -338,7 +340,6 @@ public class BinaryPrimitivesTests
     [InlineData(nameof(ProposedBinaryPrimitives.RefusedTryReadDouble))]
     [InlineData(nameof(ProposedBinaryPrimitives.RefusedWriteDouble))]
     [InlineData(nameof(ProposedBinaryPrimitives.RefusedTryWriteSingle))]
-    [InlineData(nameof(ProposedBinaryPrimitives.RefusedWriteSlice), "a part of an array in a method that changes such an array")]
     [InlineData(nameof(ProposedBinaryPrimitives.RefusedAliasedWrite), "two references that may be to one place")]
     public void Unsupported_BinaryPrimitives_shapes_are_refused(string method, string? expectedConstruct = null)
     {

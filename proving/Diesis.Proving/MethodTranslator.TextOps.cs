@@ -869,7 +869,7 @@ internal sealed partial class MethodTranslator
 
     private void PushSlicedSpanResult(ModelValue source, ModelValue array, CilType returnType, CilInstruction instruction, CodeState state)
     {
-        bool sourceImmutable = source.Place is { Path.IsEmpty: true } srcPlace && _immutableArrays.Contains(srcPlace.Variable);
+        bool sourceImmutable = IsImmutable(source);
         Make(array, returnType, instruction, state);
         int sliceVar = state.Stack[^1].Place!.Variable;
         _slices.Add(sliceVar);

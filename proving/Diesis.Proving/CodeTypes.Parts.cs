@@ -8,7 +8,7 @@ namespace Diesis.Proving;
 
 /// <summary>Whether a value can have a part of an array in it.</summary>
 /// <remarks>
-/// A model has a copy where the code has a part of an array. So it is asked of everything that leaves a method what it can contain, and not whether it is one of the containers somebody thought of:
+/// Who calls a method has a copy where the code has a part of an array. So it is asked of everything that leaves a method what it can contain, and not whether it is one of the containers somebody thought of:
 /// whatever has such an array in its model is taken to have a part of one, unless its type shows that the array is one of its own.
 /// </remarks>
 internal static partial class CodeTypes

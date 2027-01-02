@@ -67,7 +67,8 @@ abbrev Has (s : ValueSet) (i : BitVec 32) : Prop := Marked s._words i
 /-- After adding a number a set has nothing else that is new. -/
 theorem added_ok (s : ValueSet) {i : BitVec 32} (pos : i.toNat < 2 ^ 31) : (s.Add i).ifReturns fun t => ∀ j, Has t j → Has s j ∨ j = i := by
   unfold Compiled.Diesis.Largo.ValueSet.Add
-  extract_lets v1 next1 v2 v3 v4
+  extract_lets v1 next1 v2 v3
+  let v4 : Array (BitVec 32) := Array.replicate v3.toNat 0#32
   have w : v1.toNat = i.toNat / 32 := word_of pos
   have next (g : Array (BitVec 32)) (h : ∀ j, Marked g j → Has s j) : (next1 g).ifReturns fun t => ∀ j, Has t j → Has s j ∨ j = i := by
     refine ite_ok (fun _ j has => ?_) fun _ => trivial
@@ -80,7 +81,7 @@ theorem added_ok (s : ValueSet) {i : BitVec 32} (pos : i.toNat < 2 ^ 31) : (s.Ad
   have v4n : v4.size = v3.toNat := by simp [v4]
   have v2n : v2.toNat ≤ s._words.size := by simp only [v2, BitVec.toNat_ofNat]; exact Nat.mod_le _ _
   have room : v2.toNat ≤ v3.toNat := by
-    simp only [BitVec.ult, decide_eq_true_eq, BitVec.toNat_ofNat, v4n, Nat.mod_eq_of_lt v3n] at room; omega
+    simp only [BitVec.ult, decide_eq_true_eq] at room; omega
   rintro j ⟨x, e, b⟩
   have old := getD_of (d := 0#32) e
   by_cases l : j.toNat / 32 < v2.toNat

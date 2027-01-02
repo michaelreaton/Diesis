@@ -30,7 +30,8 @@ theorem makeConstants_ok {r : Runner} (good : Good r._trees) {steps : Array (Bit
     ⟨⟨r._trees, rfl⟩, good, ⟨by simp [v2, vn], by simp [v2, vn]⟩, [], [], rfl, by simp, rfl, Nat.le_refl _, by intro i v h; simp at h, by intro i v h; simp at h, is⟩ ?_
   intro s ⟨⟨t, same⟩, good, ⟨size1, size2⟩, vs, cs, at', inside, counted, less, stand, stand', left⟩
   unfold Runner.MakeConstants.loop1
-  extract_lets t1 a1 x1 v3 v4 v5 next1 v6 v7 v8 v9
+  extract_lets t1 a1 x1 v3 v4 v5 next1 v6 v7 v8
+  let v9 : Array (BitVec 32) := Array.replicate s.2.2.1.toNat 0#32
   have at3 : v3.toNat = s.1.toNat + 3 := add_small _ 3 (by omega) (by decide)
   have at1 : v4.toNat = s.1.toNat + 1 := add_small _ 1 (by omega) (by decide)
   have at2 : v5.toNat = s.1.toNat + 2 := add_small _ 2 (by omega) (by decide)
