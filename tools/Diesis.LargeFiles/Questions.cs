@@ -72,13 +72,21 @@ internal sealed class Questions(LargeFile large, Checker checker)
         int[] places = [plan.Earliest, large.Middle(plan.Earliest), large.Places.Count - 1];
         if (places.Distinct().Count() < places.Length) return "there are not so many places behind what it shares with the large file";
 
-        Answer alone = checker.Check(small.Alone(large.Header, small.Lines));
+        byte[] behindItsHeader = small.Alone(large.Header, small.Lines);
+        Answer alone = checker.Check(behindItsHeader);
         if (alone.Exit == Answer.Accepted)
         {
-            Answer own = checker.Check(text);
-            if (own.Exit == Answer.Rejected) return "what is wrong is its first line, and the large file has its own";
-            if (own.Exit == Answer.Declined) return "the checker declines it alone, and accepts it with the first line of the large file";
-            Note(new(Row.Alone, Row.Wrong, -1, own.Exit, own.Seconds, text.Length, small.Size(small.Lines).Terms, small.DeclarationsIn(plan, small.Lines), own.Said));
+            // Its own first line can be what is wrong. Then that line makes the difference, and the text without it is accepted each time.
+            // A text that is accepted once and rejected once is no such case: something wrong was accepted.
+            Answer own = text.AsSpan().SequenceEqual(behindItsHeader) ? alone : checker.Check(text);
+            if (own.Exit != Answer.Accepted && checker.Check(behindItsHeader).Exit == Answer.Accepted)
+            {
+                if (own.Exit == Answer.Rejected) return "what is wrong is its first line, and the large file has its own";
+                if (own.Exit == Answer.Declined) return "the checker declines it alone, and accepts it with the first line of the large file";
+                Console.WriteLine($"NO ANSWER about {name} with its own first line");
+                return null;
+            }
+            Note(new(Row.Alone, Row.Wrong, -1, alone.Exit, alone.Seconds, behindItsHeader.Length, small.Size(small.Lines).Terms, small.DeclarationsIn(plan, small.Lines), alone.Said));
             return null;
         }
         if (alone.Exit == Answer.Declined) return "the checker declines it alone";

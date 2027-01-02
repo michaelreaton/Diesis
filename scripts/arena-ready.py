@@ -31,6 +31,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -207,12 +208,18 @@ def measured(lines, folder, file, log, limit):
             os.killpg(process.pid, signal.SIGKILL)
             _, status, used = waiting.result()
         timer.shutdown()
+    ended = time.monotonic()
     process.returncode = os.waitstatus_to_exitcode(status)
     instructions = None
     if COUNTS and (said := re.search(r"^(\d+),,instructions", counts.read_text() if counts.exists() else "", re.M)):
         instructions = int(said[1])
     counts.unlink(missing_ok=True)
-    return dict(exit=process.returncode, seconds=round(time.monotonic() - began, 2), cpu=round(used.ru_utime + used.ru_stime, 2), mb=used.ru_maxrss // 1024, instructions=instructions)
+    # As it was measured: what is rounded here could be within a limit that it was not within.
+    return dict(exit=process.returncode, seconds=ended - began, cpu=used.ru_utime + used.ru_stime, mb=used.ru_maxrss // 1024, instructions=instructions)
+
+
+def in_words(row):
+    return f"exit {row['exit']}, {row['seconds']:.2f} s, {row['cpu']:.2f} s of the processors, {row['mb']} MB"
 
 
 def can_count():
@@ -266,6 +273,13 @@ def contents(folder):
 
 def sha(said):
     return hashlib.sha256(said.encode()).hexdigest()
+
+
+def write_whole(path, text):
+    """Gives a file its name only when all of it is written. A part of an entry can look like a whole one."""
+    unfinished = path.with_name(path.name + ".unfinished")
+    unfinished.write_text(text, encoding="utf-8")
+    unfinished.replace(path)
 
 
 def nothing_above(folder):
@@ -323,6 +337,7 @@ class Run:
             raise Failed(f"two of the large files have the same name: {', '.join(stems)}")
         if gone := [str(file) for file in options.largest if not file.is_file()]:
             raise Failed(f"the large file {gone[0]} is not there")
+        self.largest = {file: digest(file) for file in options.largest}
         nothing_above(self.work)
         try:
             self.work.mkdir(parents=True)
@@ -394,7 +409,7 @@ class Run:
             row["late"] = bool(limit) and row["seconds"] > limit and row["cpu"] > limit
             row["good"] = row["exit"] in statuses[test["outcome"]] or (row["exit"] == 2 and test["name"] in may_decline)
             if row["late"] or not row["good"] or "/" not in test["name"]:
-                print(f"  {test['name']}: exit {row['exit']}, {row['seconds']} s, {row['cpu']} s of the processors, {row['mb']} MB", flush=True)
+                print(f"  {test['name']}: {in_words(row)}", flush=True)
             return row
 
         # The small ones side by side, and each library alone, as the Arena does it.
@@ -425,16 +440,19 @@ class Run:
         folder = self.work / "large"
         folder.mkdir()
         wrong = [test for test in self.arena["tests"] if test["outcome"] == "reject"]
-        small = next(test for test in self.arena["tests"] if test["name"] == LARGE_OF)
-        if digest(Path(small["path"])) != small["sha256"]:
-            raise Failed(f"{small['path']} is not the test {LARGE_OF} of the Arena")
+        # One copy for all of them, so that nobody can change it between two.
+        test, small = next(test for test in self.arena["tests"] if test["name"] == LARGE_OF), folder / f"{LARGE_OF}.ndjson"
+        shutil.copyfile(test["path"], small)
+        if digest(small) != test["sha256"]:
+            raise Failed(f"{test['path']} is not the test {LARGE_OF} of the Arena")
         # A line defines at most one term.
         longest = max((lines_of(Path(t["path"])), t["name"]) for t in wrong)
         if longest[0] > WORKERS_FROM:
             raise Failed(f"{longest[1]} has {longest[0]:,} lines, and the entry says that the wrong exports of the Arena are small")
         hosts = [(folder / f"copies{copies}.ndjson", every, more_than) for copies, every, more_than in LARGE[self.name]]
         for (host, *_), (copies, *_) in zip(hosts, LARGE[self.name]):
-            subprocess.run([*program, "--copies", str(copies), "--of", small["path"], "--to", host], env=env, check=True)
+            subprocess.run([*program, "--copies", str(copies), "--of", small, "--to", host], env=env, check=True)
+            self.largest[host] = digest(host)
         hosts += [(host, self.options.largest_every, WORKERS_FROM) for host in self.options.largest]
         return dict(hosts=[self.inside(host, wrong[::every], more_than, program, env) for host, every, more_than in hosts])
 
@@ -449,6 +467,9 @@ class Run:
         if said.returncode:
             raise Failed(f"{'SOMETHING WRONG IS ACCEPTED' if said.returncode == 1 else 'not every answer is as it has to be'} in {host.name}: {report}")
         found = json.loads(report.read_text())
+        # A file that was named by --largest is the one that was there when the run began, and it still is.
+        if found["LargeSha256"] != self.largest[host] or digest(host) != self.largest[host]:
+            raise Failed(f"{host} is another file than before")
         if [(test["Name"], test["Sha256"]) for test in found["Tests"]] != [(test["name"], test["sha256"]) for test in wrong]:
             raise Failed(f"other tests were put into {host.name} than the wrong ones of the Arena")
         if found["HostTerms"] <= more_than:
@@ -518,7 +539,7 @@ class Run:
                 raise Failed(f"{export} or one of the programs was changed while they ran")
             read = re.search(count, log.read_text(), re.M)
             rows[name]["declarations"] = int(read[1].replace(",", "")) if read else 0
-            print(f"  {name}: {rows[name]}", flush=True)
+            print(f"  {name}: {in_words(rows[name])}, {rows[name]['declarations']:,} declarations", flush=True)
         if wrong := [name for name, row in rows.items() if row["exit"]]:
             raise Failed(f"{', '.join(wrong)} did not accept {export}")
         if other := [name for name, row in rows.items() if row["declarations"] < declarations or name != "nanoda" and row["declarations"] > declarations] or not declarations:
@@ -549,7 +570,7 @@ class Run:
         numbers = [f"Commit {self.commit}. All of this was run in one go with one build of this commit, by the lines of the entry. The hash of all that this build left, with .NET, is `{sha(self.clone.left)}`.", "",
                    f"- {len(rows)} tests of the Arena at revision {self.arena['revision'][:8]}: {sum(r['exit'] == 0 for r in rows)} accepted, {sum(r['exit'] == 1 for r in rows)} rejected, "
                    f"{len(declined)} declined{' (' + ', '.join(declined) + ')' if declined else ''}, all as expected."]
-        numbers += [f"- {r['name']} took {r['seconds']:,} s by the clock, and the Arena allows {r['timeout']:,} s. The processors worked on it for {r['cpu']:,} s."
+        numbers += [f"- {r['name']} took {r['seconds']:,.1f} s by the clock, and the Arena allows {r['timeout']:,} s. The processors worked on it for {r['cpu']:,.1f} s."
                     for r in rows if r.get("timeout") and r["seconds"] > r["timeout"]]
         numbers += ["", "| Library | Instructions | By the clock | Processors | Memory |", "|---|---:|---:|---:|---:|"]
         for row in (row for row in rows if "/" not in row["name"]):
@@ -564,8 +585,8 @@ class Run:
         if "second" in self.done:
             numbers.append(f"- The proof, {self.done['second']['declarations']:,} declarations, written out and checked again by "
                            + ", ".join(f"{name} ({row['cpu']:,.0f} s)" for name, row in self.done["second"]["checkers"].items()) + ".")
-        (self.work / f"{self.name}.md").write_text("\n".join(numbers) + "\n", encoding="utf-8")
-        (self.work / f"{self.name}.yaml").write_text(text, encoding="utf-8")
+        write_whole(self.work / f"{self.name}.md", "\n".join(numbers) + "\n")
+        write_whole(self.work / f"{self.name}.yaml", text)
         print(f"{self.name} at {self.commit} is ready: {self.work / self.name}.yaml")
 
 

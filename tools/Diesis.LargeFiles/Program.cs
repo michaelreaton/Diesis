@@ -81,6 +81,8 @@ internal static class Program
         string largePath = Path.GetFullPath(options["large"]), largeName = Path.GetFileName(largePath);
         string? report = options.TryGetValue("report", out string? path) ? Path.GetFullPath(path) : null;
         if (File.Exists(report)) throw new IOException($"{report} is there already. A report is about one call.");
+        string from = Path.GetFullPath(options.GetValueOrDefault("in", "."));
+        if (programs.Count > 0 && options["run"].Contains(from, StringComparison.Ordinal)) return Wrong($"The command names {from}. It runs in a copy of what it needs from there, so it has to name its programs without that folder.");
         List<Test> tests = [.. files.SelectMany(TestsOf)];
         if (tests.GroupBy(static test => test.Name).FirstOrDefault(static group => group.Count() > 1) is { } twice) return Wrong($"Two tests have the name {twice.Key}.");
         if (tests.Find(static test => !File.Exists(test.Path)) is { } gone) throw new FileNotFoundException($"There is no file for the test {gone.Name}.");
@@ -90,7 +92,7 @@ internal static class Program
         {
             using var large = new LargeFile(largePath);
             Console.WriteLine($"{largeName}: {large.Total.Terms:N0} terms, {large.Places.Count - 1:N0} declarations. {tests.Count:N0} tests");
-            using var copy = new Programs(Path.GetFullPath(options.GetValueOrDefault("in", ".")), programs, Path.Combine(scratch, "checker"));
+            using var copy = new Programs(from, programs, Path.Combine(scratch, "checker"));
             var questions = new Questions(large, new Checker(options["run"], TimeSpan.FromSeconds(Number("seconds", 900)), copy, scratch));
             List<Asked> asked = questions.Ask(tests, Number("workers", 1));
             if (!copy.AreTheSame()) throw new IOException("The checker has changed its own programs. Nothing that it said counts.");

@@ -323,6 +323,45 @@ public sealed class LargeFilesTests : IDisposable
         Assert.Equal(1, Ask());
     }
 
+    /// <summary>The checker accepts the first text that it gets and rejects the same one then, or accepts it every other time. That is no fault of the first line, whether it is the one of the large file or not.</summary>
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(" ", "")]
+    [InlineData("", "; rmdir \"$D/once\"")]
+    public void A_wrong_file_that_is_accepted_once_is_accepted(string before, string andAgain)
+    {
+        Begin();
+        Assert.Equal(Header.TrimEnd(), File.ReadLines(Large).First());
+        Write("wrong.ndjson", before + Header + Mine);
+        Write("mood", $"if mkdir \"$D/once\" 2> /dev/null; then exit 0; fi{andAgain}");
+        Assert.Equal(1, Ask());
+        Assert.Equal("alone wrong 0", string.Join(", ", Rows.Select(static row => $"{row!["Place"]} {row["What"]} {row["Exit"]}")));
+    }
+
+    [Theory]
+    [InlineData(1, "what is wrong is its first line")]
+    [InlineData(2, "the checker declines it alone, and accepts it with the first line of the large file")]
+    [InlineData(137, null)]
+    public void A_file_with_only_a_wrong_first_line_is_not_put_in(int exit, string? why)
+    {
+        Begin();
+        Write("wrong.ndjson", " " + Header + Mine.Replace("wrong", "fine", StringComparison.Ordinal));
+        Write("mood", $"if head -n 1 \"$1\" | grep '^ ' > /dev/null; then exit {exit}; fi");
+        Assert.Equal(2, Ask());
+        Assert.Empty(Rows);
+        Assert.StartsWith(why ?? "", (string?)Found["Tests"]![0]!["WhyNot"] ?? "", StringComparison.Ordinal);
+        Assert.Equal(why is null, Found["Tests"]![0]!["WhyNot"] is null);
+    }
+
+    [Fact]
+    public void A_command_that_would_run_the_original_is_refused()
+    {
+        Begin();
+        Assert.Equal(64, AskAgain($"bash '{_dir}/checker/run.sh' \"$IN\""));
+        Assert.Equal(0, Asked);
+        Assert.False(File.Exists(Report));
+    }
+
     [Fact]
     public void A_part_that_the_checker_gives_no_answer_about_is_no_right_part()
     {

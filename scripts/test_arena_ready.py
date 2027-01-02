@@ -57,10 +57,10 @@ if words[0] == "build":
 with (top / "asked.txt").open("a") as file:
     file.write(("copies" if "--copies" in words else option("--large").stem) + " ")
 if "--copies" in words:
-    option("--to").write_text("large")
+    option("--to").write_bytes(b"large " + option("--of").read_bytes())
     sys.exit()
 exit, host = 0, option("--large")
-said = dict(HostTerms=1200000, Tests=[dict(Name=t["name"], Sha256=t["sha256"], WhyNot=None, Rows=[
+said = dict(LargeSha256=hashlib.sha256(host.read_bytes()).hexdigest(), HostTerms=1200000, Tests=[dict(Name=t["name"], Sha256=t["sha256"], WhyNot=None, Rows=[
     dict(Place=place, What=what, At=at, Exit=answer) for at, place in enumerate(("beginning", "middle", "end")) for what, answer in (("wrong", 1), ("right", 0))])
     for t in json.loads(pathlib.Path(words[-1]).read_text())["tests"]])
 rows = said["Tests"][0]["Rows"]
@@ -415,6 +415,54 @@ class Ready(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.run_entry("--largest", host, "--largest-every", none)
 
+    def test_all_large_copies_are_made_from_the_test_that_was_checked(self):
+        """Somebody fetches the tests again while this runs, and the file gets its name from another one."""
+        small = self.data / "init-prelude.ndjson"
+        counted = tool["lines_of"]
+
+        def changed(path):
+            small.write_text("0 another prelude\n")
+            return counted(path)
+
+        self.instead(lines_of=changed)
+        status, text = self.run_entry()
+        self.assertEqual(status, 0, text)
+        self.assertEqual((self.work / "large/copies50.ndjson").read_text(), "large 0 init-prelude\n")
+        # And if it was another one before.
+        status, text = self.run_entry("--steps", "build,large")
+        self.assertIn("large: FAILED", text)
+        self.assertIn("is not the test init-prelude of the Arena", text)
+        self.assertEqual((self.top / "asked.txt").read_text(), "copies copies50 ")
+
+    def test_a_large_file_stays_the_one_that_was_there_at_the_beginning(self):
+        host = self.top / "library.ndjson"
+        self.write("arena/diesis.yaml", ENTRY.replace("mkdir -p", f"if test -e {self.top}/change; then echo other > {host}; fi; mkdir -p"))
+        self.commit()
+        for name, change, fault in (("while it is asked about", False, "host.write_text('other')"), ("and is back at the end", False, "said['LargeSha256'] = 'of another one'"), ("while it is built", True, "")):
+            with self.subTest(name):
+                host.write_text("large, too")
+                if change:
+                    (self.top / "change").touch()
+                self.fault(f"if host.stem == 'library': {fault or 'pass'}")
+                status, text = self.run_entry("--largest", host)
+                self.assertEqual((status, self.has_no_entry()), (1, True), text)
+                self.assertIn(f"large: FAILED: {host} is another file than before", text)
+
+    def test_an_entry_has_its_name_only_when_all_of_it_is_written(self):
+        write = Path.write_text
+        for name in ("diesis.md", "diesis.yaml"):
+            def half(path, text, *args, **more):
+                if not path.name.startswith(name):
+                    return write(path, text, *args, **more)
+                write(path, text[:len(text) // 2], *args, **more)
+                raise OSError("no space")
+
+            with self.subTest(name), unittest.mock.patch.object(Path, "write_text", half):
+                self.assertRaisesRegex(OSError, "no space", self.run_entry)
+                self.assertFalse((self.work / name).exists())
+                # It is the last one.
+                self.assertFalse((self.work / "diesis.yaml").exists())
+
     def test_a_wrong_answer_a_missing_test_and_an_unexpected_decline_fail(self):
         for name, tests, missing, said in [
                 ("accepts", TESTS | {"bad/two": ("reject", 0)}, (), "bad/two (exit 0)"), ("rejects", TESTS | {"good/one": ("accept", 1)}, (), "good/one (exit 1)"),
@@ -442,8 +490,14 @@ class Ready(unittest.TestCase):
         self.assertGreaterEqual(row["seconds"], 1)
         os.set_blocking(pipe, True)
         self.assertEqual(os.read(pipe, 10), b"")
+        # A little too long is too long.
+        used = types.SimpleNamespace(ru_utime=60, ru_stime=0.003, ru_maxrss=0)
+        wait4 = os.wait4
+        with unittest.mock.patch("os.wait4", lambda *of: (*wait4(*of)[:2], used)), unittest.mock.patch.dict(run_of.step.__globals__, time=types.SimpleNamespace(monotonic=iter((0, 60.003)).__next__)):
+            row = tool["measured"]("true", self.top, self.top, self.top / "log.txt", 60)
+        self.assertEqual((row["seconds"], row["cpu"]), (60.003, 60.003))
         # The rest must not depend on how busy this computer is, so here the times are made up.
-        for cpu, late in ((0.3, False), (60.5, True)):
+        for cpu, late in ((0.3, False), (60.003, True)):
             self.instead(measured=lambda lines, tree, file, log, limit: dict(exit=int(file.read_text().split()[0]), seconds=61.5 if limit and "good" in file.name else 1, cpu=cpu, mb=1, instructions=None))
             status, text = self.run_entry()
             self.assertEqual((status, self.has_no_entry()), (int(late), late), text)

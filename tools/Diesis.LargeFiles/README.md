@@ -19,7 +19,7 @@ program had damaged would look like a test that was passed.
 | Exit status | |
 |---|---|
 | 0 | At each place each test was rejected, and its right part accepted |
-| 1 | Something wrong was accepted |
+| 1 | Something wrong was accepted, even if the same text was rejected another time |
 | 2 | Anything else is missing or not as it has to be. So it is if nothing could be put in |
 | 64 | The command is not understood |
 
@@ -35,7 +35,8 @@ dotnet run -c Release --project tools/Diesis.LargeFiles -- --run 'bash scripts/a
 ```
 
 - These files are copied once, the copy may not be written, and the command runs in it. So a build or a change that comes later does not
-  reach the checker. At the end the copy has to be what it was.
+  reach the checker. At the end the copy has to be what it was. A command that names the folder of `--in` is refused, because it would run
+  the original.
 - The command gets `PATH`, `HOME`, the variables that say where temporary files go, and `IN`. What else it needs of the environment has to
   be in the command, which is in the report.
 - If the large file is another one at the end, or at any time in between, this ends with 2. Each test is read once.
