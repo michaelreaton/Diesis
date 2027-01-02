@@ -90,20 +90,17 @@ class ArenaTests(unittest.TestCase):
         self.assertEqual(self.call("sync")[0], 1)
 
     def test_a_folder_of_built_files_has_a_whole_path(self):
-        """The program that gets the path runs in another folder, where the same name can be another file."""
-        here = Path.cwd()
-        self.addCleanup(os.chdir, here)
+        """A program that gets the path from the list can run in another folder, where the same name is another file."""
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.work)
         self.publish(self.tests, offered=["good/one", "bad/two"])
-        for folder, text in ((self.work, "2 library\n"), (self.tree, "0 another one\n")):
-            (folder / "built").mkdir()
-            (folder / "built/library.ndjson").write_text(text)
+        Path("built").mkdir()
+        Path("built/library.ndjson").write_text("2 library\n")
         self.data.mkdir()
         (self.data / "extra.txt").write_text("built\n")
-        os.chdir(self.work)
-        status, text = self.run_all("out")
-        self.assertEqual(status, 0, text)
-        self.assertIn("3 of 3 as expected", text)
-        self.assertTrue(all(Path(test["path"]).is_absolute() for test in json.loads((self.data / "current.json").read_text())["tests"]))
+        self.assertEqual(self.call("sync")[0], 0)
+        paths = {test["name"]: test["path"] for test in json.loads((self.data / "current.json").read_text())["tests"]}
+        self.assertEqual(paths["library"], str(Path.cwd() / "built/library.ndjson"))
 
     def test_a_file_put_in_the_place_of_another_is_read_again(self):
         # With the size and the time of the first one, as `cp -p` leaves it.

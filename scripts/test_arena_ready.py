@@ -267,10 +267,34 @@ class Ready(unittest.TestCase):
     def test_what_looks_the_same_is_read_again_at_the_end(self):
         """A clock that is set back, or a program that writes past the file system, could hide a change from a look at the files."""
         self.instead(marks=lambda folder: [])
-        self.fault("(work / 'src/arena-bin/checker').write_text('exit 0')")
+        self.fault("checker = work / 'src/arena-bin/checker'; checker.write_text(checker.read_text().replace('status', 'sTatus'))")
         status, text = self.run_entry()
         self.assertEqual((status, self.has_no_entry()), (1, True), text)
         self.assertIn("though it looks the same", text)
+
+    def test_paths_begin_where_the_command_was_given(self):
+        # The programs that get them run in other folders.
+        here = Path.cwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.top)
+        Path("library.ndjson").write_text("large, too")
+        status, text = self.call("run", "diesis", "HEAD", "--data", "data", "--work", "here", "--source", "repo", "--largest", "library.ndjson")
+        self.assertEqual(status, 0, text)
+        self.assertTrue((self.top / "here/diesis.yaml").exists())
+        self.assertIn("inside of `library`", (self.top / "here/diesis.md").read_text())
+
+    def test_what_is_in_a_folder_says_all_of_it(self):
+        folder = self.top / "folder"
+        folder.mkdir()
+        for name in "ab":
+            (folder / name).write_text("one")
+        (folder / "link").symlink_to("a")
+        said = [tool["contents"](folder)]
+        for change in (lambda: ((folder / "link").unlink(), (folder / "link").symlink_to("b")), lambda: (folder / "a").write_text("two"), lambda: (folder / "a").chmod(0o700),
+                       lambda: (folder / "a").rename(folder / "c"), lambda: (folder / "empty").mkdir()):
+            change()
+            said.append(tool["contents"](folder))
+        self.assertEqual(len(set(said)), len(said), said)
 
     def test_a_build_that_failed_is_not_finished_by_hand(self):
         self.write("arena/diesis.yaml", ENTRY.replace("chmod +x .dotnet/dotnet", "chmod +x .dotnet/dotnet; exit 3"))
