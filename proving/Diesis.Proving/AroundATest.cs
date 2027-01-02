@@ -51,8 +51,8 @@ internal sealed class AroundATest(MethodInfo test, Type? self, Func<MethodBase, 
         ("TUnit.Core", Mark.IsTest, "Test"), ("TUnit.Core", Mark.OnlySays, "Arguments Explicit"),
     }.SelectMany(static f => f.Names.Split(' ').Select(n => ($"{f.Framework}.{n}Attribute", f.Mark))).ToDictionary();
 
-    // Objects of .NET that only keep something. The collections are others.
-    private static readonly string[] s_onlyKeep = ["System.Object", "System.DateOnly", "System.DateTime", "System.DateTimeOffset", "System.Decimal", "System.Guid", "System.IO.MemoryStream", "System.IO.StringWriter", "System.Random", "System.Text.StringBuilder",
+    /// <summary>Types of .NET whose objects only keep something. The collections are others.</summary>
+    internal static readonly string[] OnlyKeep = ["System.Object", "System.DateOnly", "System.DateTime", "System.DateTimeOffset", "System.Decimal", "System.Guid", "System.IO.MemoryStream", "System.IO.StringWriter", "System.Random", "System.Text.StringBuilder",
         "System.Threading.Lock", "System.Threading.SemaphoreSlim", "System.TimeOnly", "System.TimeSpan", "System.Version"];
 
     /// <summary>What a list says of something that only a framework does.</summary>
@@ -169,9 +169,10 @@ internal sealed class AroundATest(MethodInfo test, Type? self, Func<MethodBase, 
         });
     }
 
-    /// <summary>Whether .NET only keeps what it is given there. Of an object that a collection is made from, nobody knows what runs when it is read.</summary>
-    private static bool MakesWhatKeeps(ConstructorInfo constructor) => constructor.DeclaringType!.Namespace is { } place
-        && ((place.StartsWith("System.Collections", StringComparison.Ordinal) && constructor.GetParameters().All(static p => p.ParameterType.IsValueType)) || s_onlyKeep.Contains($"{place}.{constructor.DeclaringType.Name}"));
+    /// <summary>Whether .NET only keeps what it is given there. Of an object that a collection is made from, nobody knows what runs when it is read, and a date asks the calendar that it is given. So it may only get numbers and texts.</summary>
+    private static bool MakesWhatKeeps(ConstructorInfo constructor)
+        => constructor.DeclaringType!.Namespace is { } place && constructor.GetParameters().All(static p => p.ParameterType is { IsValueType: true } or { IsArray: true } && (p.ParameterType.GetElementType() ?? p.ParameterType).IsValueType || p.ParameterType == typeof(string))
+            && (place.StartsWith("System.Collections", StringComparison.Ordinal) || OnlyKeep.Contains($"{place}.{constructor.DeclaringType.Name}"));
 
     private static string Name(MethodInfo method) => $"{method.DeclaringType!.Name}.{method.Name}";
 

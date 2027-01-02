@@ -117,6 +117,10 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
     /// <summary>The types of .NET that the framework names and that are not looked at here, each with the reason.</summary>
     private static readonly Dictionary<string, string> Others = new()
     {
+        ["System.Activator"] = "only which type an old test makes with CreateInstance: BirthsOfObjectsTests",
+        ["System.AppContext"] = "only that GetData gives an old test what others have put there: WatchedTestTests",
+        ["System.AppDomain"] = "the same",
+        ["System.Buffers.MemoryManager`1"] = "only that the memory in an old test can ask one: BirthsOfObjectsTests",
         ["System.Collections.Generic.Dictionary`2"] = "a model has the pairs in the order in which they were written, so it is compared as the interface",
         ["System.DBNull"] = "only its number in TypeCode",
         ["System.Delegate"] = "what a delegate is",
@@ -126,7 +130,8 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
         ["System.Numerics.Vector`1"] = "only how many bytes one can have: LoadedTypesTests",
         ["System.Random"] = "any value, which no run can confirm",
         ["System.Reflection.Assembly"] = "only where a class reads the text of an exception from its resources: ThrowMessageTests",
-        ["System.Reflection.IntrospectionExtensions"] = "the same",
+        ["System.Reflection.FieldInfo"] = "only which of its methods give an old test what is in a field: WatchedTestTests",
+        ["System.Reflection.IntrospectionExtensions"] = "what the one with Assembly says",
         ["System.Reflection.MemberInfo"] = "a type as an object: TypeTests",
         ["System.Reflection.TypeInfo"] = "only where a class reads the text of an exception from its resources: ThrowMessageTests",
         ["System.Resources.ResourceManager"] = "the same",
@@ -136,7 +141,9 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
         ["System.RuntimeFieldHandle"] = "only that ldtoken gives it, so that it is not taken for a struct of the project",
         ["System.RuntimeMethodHandle"] = "the same",
         ["System.RuntimeTypeHandle"] = "a type as an object: TypeTests",
+        ["System.Security.SecurityElement"] = "only that the run of an old test is seen: OldTestProcessTests",
         ["System.StringComparer"] = "only which comparer a collection of a static field has, and none of its methods: InitializerTests",
+        ["System.Threading.SynchronizationContext"] = "only that a task in an old test can go on in one: BirthsOfObjectsTests",
         ["System.Type"] = "a type as an object: TypeTests",
         ["System.ValueTuple"] = "only that one stays as it is when it is compared where it stands: CompiledCodeTests",
         ["System.ValueType"] = "what a struct is",
@@ -150,9 +157,15 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
         using var file = new PEReader(File.OpenRead(typeof(CodeModels).Assembly.Location));
         MetadataReader metadata = file.GetMetadataReader();
         var named = new HashSet<string>(StringComparer.Ordinal);
-        // The command for changed tests has a list of its own of what a test can reach in .NET. No model comes from it.
         foreach (MethodDefinitionHandle method in metadata.MethodDefinitions)
-            if (OutermostName(metadata, metadata.GetMethodDefinition(method).GetDeclaringType()) != nameof(OutsideWorld)) named.UnionWith(TextsIn(file, metadata, method));
+        {
+            string type = OutermostName(metadata, metadata.GetMethodDefinition(method).GetDeclaringType());
+            // The command for changed tests has a list of its own of what a test can reach in .NET. No model comes from it.
+            if (type == nameof(OutsideWorld)) continue;
+            // No model comes from what is known of the code of an old test either. That says what .NET runs, and not what it gives, and has tests of its own, which look at each type in the lists.
+            bool isOfOldTests = type is nameof(KnownCode) or nameof(AroundATest);
+            named.UnionWith(TextsIn(file, metadata, method).Where(n => !isOfOldTests || !KnownCodeTests.LooksAt(n)));
+        }
         Assembly[] homes = [typeof(object).Assembly, typeof(BigInteger).Assembly, typeof(Enumerable).Assembly, typeof(Queue<>).Assembly];
         HashSet<string> lookedAt = [.. Groups.Values.SelectMany(static g => g.Types).Select(static t => (t.IsGenericType ? t.GetGenericTypeDefinition() : t).FullName!)];
         string[] missing = [.. named.Where(static n => n.StartsWith("System.", StringComparison.Ordinal)).Select(n => homes.Select(h => h.GetType(n)).FirstOrDefault(static t => t is not null))

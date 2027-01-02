@@ -34,6 +34,13 @@ public class KnownCodeTests
         Assert.All(KnownCode.Some, static some => Assert.All(some.Value, name => Assert.Contains(s_dotnet[some.Key], t => t.GetMember(name, Open | BindingFlags.NonPublic).Length > 0)));
     }
 
+    /// <summary>Whether the tests here look at all that the framework says of a type of .NET when it reads an old test. They go through these two lists.</summary>
+    internal static bool LooksAt(string type) => KnownCode.All.Contains(type) || KnownCode.Some.ContainsKey(type);
+
+    /// <summary>What the constructor of a test class may make without being named runs nothing but what it is given, like all types of the first list. And it is given numbers and texts alone: see <c>AsksACalendar</c>.</summary>
+    [Fact]
+    public void What_only_keeps_something_is_known() => Assert.All(AroundATest.OnlyKeep, static name => Assert.True(name == "System.Object" || KnownCode.All.Contains(name), name));
+
     /// <summary>
     /// Whoever gets a type, a member or an assembly can find code by it, and run that. So few methods in the list take one: these compare types, ask for their names, or read what stands in the file of an assembly. An <c>enum</c> has no
     /// code of its own.

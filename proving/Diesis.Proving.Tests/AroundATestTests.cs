@@ -41,6 +41,7 @@ public class AroundATestTests
         { "WithData half", "WithData.Cases" },
         { "WithKeptData", "WithKeptData.Cases" },
         { "MakesALock", "the constructor of MakesALock" },
+        { "AsksACalendar", "the constructor of AsksACalendar" },
     };
 
     [Theory]

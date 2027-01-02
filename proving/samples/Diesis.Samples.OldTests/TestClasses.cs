@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -49,6 +50,7 @@ internal static class TestClasses
         nameof(BelowConstructor) => BelowConstructor.Claim,
         nameof(OnlyKeeps) => OnlyKeeps.Claim,
         nameof(MakesALock) => MakesALock.Claim,
+        nameof(AsksACalendar) => AsksACalendar.Claim,
         nameof(SetUpForAll.BelowSetUp) => SetUpForAll.BelowSetUp.Claim,
         nameof(SetUpForAll.BelowSetUp) + " used" => SetUpForAll.BelowSetUp.Whole,
         "Generic" => static _ => new Generic<int>().Old(),
@@ -379,6 +381,14 @@ internal sealed class OnlyKeeps(string name)
     public string Name { get; } = name;
 
     public int Count => _numbers.Count;
+
+    public static Action<string> Claim => static _ => OldTests.Sign();
+}
+
+/// <summary>.NET asks the calendar at once, and that can be one of the project.</summary>
+internal sealed class AsksACalendar(Calendar calendar)
+{
+    public DateTime Begin { get; } = new(1, 1, 1, calendar);
 
     public static Action<string> Claim => static _ => OldTests.Sign();
 }
