@@ -37,6 +37,10 @@ The newest come first. Lines about speed are explained in [performance](performa
   A parameter has one name in the whole sentence, and `--given` takes it, too. A record is `new Price(0, "EUR")`, and an object that C# cannot make with these fields is told by them. `NO` could come with an `int?` that has no value and a
   `-1` in it, which .NET never makes: no example is like that now. And a method with a dictionary that has texts as keys ended `--propose` with an internal error, and gets its claim now. Our tests give every form to the C# compiler and run
   the examples.
+- **A call stands there only where C# takes this very method for it** ([294](https://github.com/michaelreaton/Diesis/issues/294)). With `IsFree(long x)` beside `IsFree(int x, bool isMember = false)`, C# takes the second one for `Shop.IsFree(0)`. So
+  the example is `Shop.IsFree((long)0)`. Where no such text is known, the sentence has words: `the method Shop.IsFree(int) with 0`. That is so for a method beside one with `[OverloadResolutionPriority]`, for a struct that C# would copy
+  before the call, and for a list that is given to a method with an array. A condition such as "x and y are different places" is always said, also in a claim about two `out` parameters and nothing else, and it names the right ones
+  when a parameter is called `self`. `--given "_x == 0"` asks which input is meant when two can be. And a method that returns nothing and has an `out bool ok` "leaves true in ok": it does not "return true".
 - **A `long` that is made of a condition** ([284](https://github.com/michaelreaton/Diesis/issues/284)). For `long x = n is 1 or 2 ? 1L : 0L;` the model took `x ^ 1L` for a number of 32 bits, and so `x & y` and `x | y` with another one
   like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
 - **A number that does not fit its type** ([285](https://github.com/michaelreaton/Diesis/issues/285), [288](https://github.com/michaelreaton/Diesis/issues/288)). A static constructor can use a class with `LayoutKind.Explicit` in which a

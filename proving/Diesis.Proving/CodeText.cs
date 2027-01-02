@@ -62,6 +62,7 @@ internal static class CodeText
     {
         CilTypeKind.Array => TypeOf(type.Element!) + "[]",
         CilTypeKind.Generic => TypeOf(type.Element!.Text, type.Arguments),
+        CilTypeKind.Named => TypeOf(type.Text, []),
         _ => type.Text,
     };
 
@@ -70,7 +71,7 @@ internal static class CodeText
     public static string TypeOf(string name, IReadOnlyList<CilType> arguments)
     {
         string[] parts = name.Split('`');
-        var text = new StringBuilder(parts[0]);
+        var text = new StringBuilder(InCode(parts[0]));
         int next = 0;
         foreach (string part in parts[1..])
         {
@@ -81,10 +82,12 @@ internal static class CodeText
                 text.Append('`').Append(part);
                 continue;
             }
-            text.Append('<').AppendJoin(", ", arguments.Skip(next).Take(count).Select(TypeOf)).Append('>').Append(part[digits..]);
+            text.Append('<').AppendJoin(", ", arguments.Skip(next).Take(count).Select(TypeOf)).Append('>').Append(InCode(part[digits..]));
             next += count;
         }
         return text.ToString();
+
+        static string InCode(string names) => string.Join('.', names.Split('.').Select(CallText.Name));
     }
 
     /// <summary>A text as it stands in C#. What a person cannot see on a screen is written by its number, and so is half of a letter.</summary>
@@ -129,8 +132,11 @@ internal static class CodeText
         string name = TypeOf(type);
         string[] fields = [.. record.Fields.Zip(parts, static (f, p) => $"{NameOf(f)} = {Of(p, f.Code)}")];
         if (HasInitializer(record)) return fields.Length == 0 ? $"new {name}()" : $"new {name} {{ {string.Join(", ", fields)} }}";
-        if (KeptByConstructor(record) is { } kept) return $"new {name}({string.Join(", ", kept.Select(k => k < 0 ? "default" : Of(parts[k], record.Fields[k].Code)))})";
-        return fields.Length == 0 ? $"a {name}" : $"a {name} with {string.Join(" and ", fields)}";
+        if (KeptByConstructor(record, type.Arguments) is var (kept, byTypes))
+            return $"new {name}({string.Join(", ", kept.Select(k => (k.Field < 0 ? "default" : Of(parts[k.Field], record.Fields[k.Field].Code)) is var given && byTypes ? WithType(given, TypeOf(k.Type)) : given))})";
+        // A class and one above it can each have a field with one name.
+        string[] told = [.. record.Fields.Zip(parts, (f, p) => $"{NameOf(f)}{(f.Home is { } home && record.Fields.Count(o => NameOf(o) == NameOf(f)) > 1 ? " of " + home.NameOf(home.Metadata.GetFieldDefinition(f.Handle).GetDeclaringType()) : "")} = {Of(p, f.Code)}")];
+        return told.Length == 0 ? $"a {name}" : $"a {name} with {string.Join(" and ", told)}";
     }
 
     /// <summary>The name of a field in C#, which for one that the compiler makes is that of its property.</summary>
@@ -144,17 +150,23 @@ internal static class CodeText
     private static string? PropertyOf(string field) => field.StartsWith('<') && field.IndexOf(">k__", StringComparison.Ordinal) is > 0 and int end ? field[1..end] : null;
 
     /// <summary>
-    /// For each parameter of the constructor that does nothing but keep what it is given, the number of the field where it does so, or less than zero for a field that no model speaks of. That is the one of a record, and of a class that is
-    /// written like one. Null when there is none that keeps all the fields, or when C# could take another one for it.
+    /// For each parameter of the constructor that does nothing but keep what it is given, its type and the number of the field where it does so, or less than zero for a field that no model speaks of. That is the one of a record, and of a
+    /// class that is written like one. And whether C# needs the types to take it. Null when there is none that keeps all the fields, or when nobody knows whether C# takes it.
     /// </summary>
-    private static int[]? KeptByConstructor(ModelRecord record)
+    private static ((int Field, CilType Type)[] Kept, bool ByTypes)? KeptByConstructor(ModelRecord record, IReadOnlyList<CilType> arguments)
     {
         if (record.IsInterface || record.Base is not null || record.Definition is not var (assembly, type)) return null;
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         if ((definition.Attributes & TypeAttributes.Abstract) != 0 || HasRequired(assembly, definition)) return null;
-        MethodDefinition[] all = [.. definition.GetMethods().Select(assembly.Metadata.GetMethodDefinition).Where(m => assembly.Metadata.StringComparer.Equals(m.Name, ".ctor") && IsSeen(m))];
-        int[][] found = [.. all.Select(Kept).OfType<int[]>()];
-        return found is [var only] && all.Count(m => TakesSoMany(assembly.Metadata.GetBlobReader(m.Signature), only.Length)) == 1 ? only : null;
+        (MethodDefinitionHandle Handle, int[] Fields)[] found = [.. definition.GetMethods().Where(m => assembly.Metadata.GetMethodDefinition(m) is var method && assembly.Metadata.StringComparer.Equals(method.Name, ".ctor") && IsSeen(method))
+            .Select(m => (m, Kept(assembly.Metadata.GetMethodDefinition(m))!)).Where(static m => m.Item2 is not null)];
+        if (found is not [var (handle, fields)]) return null;
+        var constructor = new CilMethod(assembly, handle, new CilContext(arguments, []));
+        if (CallText.ChoiceOf(constructor) is var choice && choice == Choice.Unknown) return null;
+        CilType[] types = [.. constructor.Signature.ParameterTypes];
+        // A number in the field is not always one for the constructor: with `_x = (uint)x`, no instruction says that there is another type.
+        if (fields.Zip(types).Any(f => f.First >= 0 && record.Fields[f.First].Code is var code && !(code is not null && (code.SameAs(f.Second) || (code.IsReference && f.Second.IsReference))))) return null;
+        return ([.. fields.Zip(types)], choice == Choice.ByTypes);
 
         int[]? Kept(MethodDefinition constructor)
         {
@@ -207,19 +219,36 @@ internal static class CodeText
         if (record.IsInterface || record.Definition is not var (assembly, type)) return false;
         TypeDefinition definition = assembly.Metadata.GetTypeDefinition(type);
         if ((definition.Attributes & TypeAttributes.Abstract) != 0 || (record.LeftOut.Count > 0 && HasRequired(assembly, definition))) return false;
-        return (CodeTypes.IsStruct(assembly, type) || HasMethod(assembly, definition, ".ctor", 0)) && record.Fields.All(static f => f.Home is { } home && !f.Handle.IsNil && CanBeWritten(home, home.Metadata.GetFieldDefinition(f.Handle)));
+        return (CodeTypes.IsStruct(assembly, type) || HasMethod(assembly, definition, ".ctor", 0)) && record.Fields.All(f => f.Home is { } home && !f.Handle.IsNil && CanBeWritten(home, f.Handle) && IsFoundByName(assembly, type, f));
 
-        static bool CanBeWritten(CodeAssembly home, FieldDefinition field)
-            => PropertyOf(home.Metadata.GetString(field.Name)) is { } property ? HasMethod(home, home.Metadata.GetTypeDefinition(field.GetDeclaringType()), "set_" + property, 1, onlyKeeps: true)
+        static bool CanBeWritten(CodeAssembly home, FieldDefinitionHandle handle)
+            => home.Metadata.GetFieldDefinition(handle) is var field && PropertyOf(home.Metadata.GetString(field.Name)) is { } property ? HasMethod(home, home.Metadata.GetTypeDefinition(field.GetDeclaringType()), "set_" + property, 1, handle)
                 : (field.Attributes & (FieldAttributes.InitOnly | FieldAttributes.Static)) == 0 && (field.Attributes & FieldAttributes.FieldAccessMask) is FieldAttributes.Public or FieldAttributes.Assembly or FieldAttributes.FamORAssem;
 
-        static bool HasMethod(CodeAssembly home, TypeDefinition type, string name, int parameters, bool onlyKeeps = false)
-            => type.GetMethods().Select(home.Metadata.GetMethodDefinition).Any(m => home.Metadata.StringComparer.Equals(m.Name, name) && TakesSoMany(home.Metadata.GetBlobReader(m.Signature), parameters) && IsSeen(m) && (!onlyKeeps || OnlyKeeps(home, m)));
+        static bool HasMethod(CodeAssembly home, TypeDefinition type, string name, int parameters, FieldDefinitionHandle? kept = null)
+            => type.GetMethods().Select(home.Metadata.GetMethodDefinition).Any(m => home.Metadata.StringComparer.Equals(m.Name, name) && TakesSoMany(home.Metadata.GetBlobReader(m.Signature), parameters) && IsSeen(m) && (kept is not { } field || OnlyKeeps(home, m, field)));
 
-        // With `set => field = value + 1`, the property keeps something else than it is given.
-        static bool OnlyKeeps(CodeAssembly home, MethodDefinition setter)
-            => setter.RelativeVirtualAddress != 0 && CilCode.Read(home.BodyAt(setter.RelativeVirtualAddress).GetILReader(), "").Where(static i => i.Operation != ILOpCode.Nop).Select(static i => i.Operation)
-                .SequenceEqual([ILOpCode.Ldarg_0, ILOpCode.Ldarg_1, ILOpCode.Stfld, ILOpCode.Ret]);
+        // With `set => field = value + 1`, the property keeps something else than it is given, and with `set => _other = value` it keeps it somewhere else.
+        static bool OnlyKeeps(CodeAssembly home, MethodDefinition setter, FieldDefinitionHandle field)
+            => setter.RelativeVirtualAddress != 0 && CilCode.Read(home.BodyAt(setter.RelativeVirtualAddress).GetILReader(), "").Where(static i => i.Operation != ILOpCode.Nop).ToArray() is
+                [{ Operation: ILOpCode.Ldarg_0 }, { Operation: ILOpCode.Ldarg_1 }, { Operation: ILOpCode.Stfld } store, { Operation: ILOpCode.Ret }] && CodeTypes.FieldOf(home, CilStack.TokenOf(store)) is var (owner, written) && owner == home && written == field;
+    }
+
+    /// <summary>Whether C# finds a field, or its property, when somebody writes its name behind an object of the class. It begins there, and a class can have a member with a name that one further up has, too.</summary>
+    private static bool IsFoundByName(CodeAssembly assembly, TypeDefinitionHandle type, ModelField field)
+    {
+        string name = field.Home!.Metadata.GetString(field.Home.Metadata.GetFieldDefinition(field.Handle).Name);
+        name = PropertyOf(name) ?? name;
+        TypeDefinitionHandle home = field.Home.Metadata.GetFieldDefinition(field.Handle).GetDeclaringType();
+        while (assembly != field.Home || type != home)
+        {
+            MetadataReader metadata = assembly.Metadata;
+            TypeDefinition definition = metadata.GetTypeDefinition(type);
+            if (definition.GetFields().Select(f => metadata.GetFieldDefinition(f).Name).Concat(definition.GetProperties().Select(p => metadata.GetPropertyDefinition(p).Name)).Concat(definition.GetMethods().Select(m => metadata.GetMethodDefinition(m).Name))
+                .Concat(definition.GetEvents().Select(e => metadata.GetEventDefinition(e).Name)).Concat(definition.GetNestedTypes().Select(n => metadata.GetTypeDefinition(n).Name)).Any(n => metadata.StringComparer.Equals(n, name)) || definition.BaseType.IsNil) return false;
+            (assembly, type) = CilMethod.DefinitionOf(CilMethod.TypeAt(assembly, definition.BaseType, CilContext.None), assembly);
+        }
+        return CallText.IsName(name);
     }
 
     private static string Number(UInt128 number, CilType? type)

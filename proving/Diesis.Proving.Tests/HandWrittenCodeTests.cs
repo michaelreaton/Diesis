@@ -910,6 +910,46 @@ public sealed class HandWrittenCodeTests
         }
     }
 
+    /// <summary>C# has no call for a method with a name that it cannot write, and none for one of two that differ only in what they give. A property that is read with a list has one only where it is that of the whole type.</summary>
+    [Fact]
+    public void What_CSharp_cannot_name_is_told_in_words()
+        => Check(module =>
+        {
+            TypeBuilder box = module.DefineType("Box", TypeAttributes.Public | TypeAttributes.Sealed);
+            FieldBuilder field = box.DefineField("a b", typeof(int), FieldAttributes.Public);
+            box.DefineDefaultConstructor(MethodAttributes.Public);
+            box.CreateType();
+            // C# can name this one, with a sign before it.
+            TypeBuilder word = module.DefineType("class", TypeAttributes.Public | TypeAttributes.Sealed);
+            FieldBuilder number = word.DefineField("X", typeof(int), FieldAttributes.Public);
+            word.DefineDefaultConstructor(MethodAttributes.Public);
+            word.CreateType();
+            TypeBuilder odd = module.DefineType("Odd", OnlyShared);
+            Method(odd, "Once", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "Twice", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "Twice", Shared, typeof(uint), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "c d", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            odd.DefineProperty("e f", PropertyAttributes.None, typeof(int), []).SetGetMethod(Method(odd, "get_e f", Shared | MethodAttributes.SpecialName, typeof(int), [], OpCodes.Ldc_I4_1));
+            odd.DefineProperty("At", PropertyAttributes.None, typeof(int), [typeof(int)]).SetGetMethod(Method(odd, "get_At", Shared | MethodAttributes.SpecialName, typeof(int), [typeof(int)], OpCodes.Ldarg_0));
+            Method(odd, "IsNotZero", Shared, typeof(bool), [box], OpCodes.Ldarg_0, (OpCodes.Ldfld, field), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            Method(odd, "HasX", Shared, typeof(bool), [word], OpCodes.Ldarg_0, (OpCodes.Ldfld, number), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            odd.CreateType();
+        }, (path, _) =>
+        {
+            using (CodeLibrary library = CodeLibrary.Beside(path))
+            {
+                CodeAssembly own = library.Open(path);
+                Assert.Equal([("Once", "Odd.Once(x)"), ("Twice", null), ("Twice", null), ("c d", null), ("get_e f", null), ("get_At", null), ("IsNotZero", "Odd.IsNotZero(x)"), ("HasX", "Odd.HasX(x)")],
+                    CodeModels.Find(own, "Odd").Select(static m => (m.Name, CallText.Of(m, [.. m.Parameters.Select(static _ => "x")]))));
+            }
+            foreach ((string method, string says) in ((string, string)[])[("Odd.IsNotZero", "NO: Odd.IsNotZero(a Box with a b = 0) returns false"), ("Odd.HasX", "NO: Odd.HasX(new @class { X = 0 }) returns false")])
+            {
+                var text = new StringWriter();
+                Assert.Equal(CheckExport.ExitRejected, ConsoleOfTest.Run(() => ProposeCommand.Run([path, method], static (_, run) => run()), text, both: true));
+                Assert.Contains(says, text.ToString(), StringComparison.Ordinal);
+            }
+        });
+
     private static string Reason(string path, string method) => Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, method)).Construct;
 
     private static void Check(Action<ModuleBuilder> write, Action<string, Assembly> check)
