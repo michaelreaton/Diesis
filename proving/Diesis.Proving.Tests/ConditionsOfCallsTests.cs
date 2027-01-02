@@ -459,7 +459,7 @@ public sealed class ConditionsOfCallsTests
         }
         Ask();
         // A box that is written can be each one in a list that the method is given, so it only takes what it uses.
-        string code = string.Join(' ', lines), takes = string.Join(", ", new[] { "List<Box> l", "Box[] r", "Box b", "Pair p", "Holder h", "Holder g", "Memory<int> m", "Pocket k" }.Where(t => Regex.IsMatch(code, $@"\b{t.Split(' ')[1]}\b")));
+        string code = string.Join(' ', lines), takes = string.Join(", ", Parameters.Where(t => Regex.IsMatch(code, $@"\b{t.Split(' ')[1]}\b")));
         return $"    public static int M{number}({takes}) {{ int seen = 0; {code} return seen - {asked}; }}\n";
 
         // The struct has the same question as a method of its own, and a memory shows the number of a box.
@@ -490,6 +490,8 @@ public sealed class ConditionsOfCallsTests
     }
 
     private const string New = "new Box { It = 1 }";
+
+    private static readonly string[] Parameters = ["List<Box> l", "Box[] r", "Box b", "Pair p", "Holder h", "Holder g", "Memory<int> m", "Pocket k"];
 
     private static void Run(string code, Action<Assembly, CodeAssembly> ask)
     {
