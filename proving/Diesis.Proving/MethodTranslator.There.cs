@@ -231,7 +231,9 @@ internal sealed partial class MethodTranslator
     private ModelValue? ObjectAt(ModelValue value, CodeState state, CilInstruction? instruction)
     {
         if (value.Place is not { } place) return value;
-        ModelValue whole = state.Variable(place.Variable) ?? throw Refuse("a variable that is read before it is written", instruction);
+        if (state.Variable(place.Variable) is not { } whole)
+            // A constructor can write the first value of a struct there.
+            return instruction is { } at && TypeOfValueAt(value, at) is { HasParts: true, CanBeNull: false } ? null : throw Refuse(Unwritten, instruction);
         ModelValue content = _values.At(whole, place.Path.AsSpan());
         // The place of a number or a struct is no object that could be missing.
         if (content.Type.IsBits || content.Type.Kind is ModelTypeKind.Bool or ModelTypeKind.Real || content.Type is { HasParts: true, CanBeNull: false }) return null;
