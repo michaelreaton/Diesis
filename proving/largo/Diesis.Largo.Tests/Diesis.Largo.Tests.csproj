@@ -19,6 +19,7 @@
     <None Include="nested.ndjson" CopyToOutputDirectory="PreserveNewest" />
     <None Include="texts.ndjson" CopyToOutputDirectory="PreserveNewest" />
     <None Include="levels.ndjson" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="axioms.ndjson" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../prelude.trees" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Proofs/Allegro/Reached.lean" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Proofs/Compiled.lean" CopyToOutputDirectory="PreserveNewest" />

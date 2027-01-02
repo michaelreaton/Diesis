@@ -8,19 +8,20 @@ description: |
   It derives recursors, compares the exported rules with the derived ones
   and checks built-in declarations before using their reduction rules.
 
-  Every export goes through the same program, the same kernel and the same command,
-  and `diesis --check-export` does the same for everybody. Up to eight workers share
-  the work. If they do not accept the export, it is checked again on one thread, which
-  decides the verdict.
+  Every export goes through the same program and the same command. For everybody else,
+  `diesis --check-export FILE --jobs 8 --second off` uses the same kernel and shares the
+  work in the same way. A file that breaks the format is rejected by the reader. What was
+  read is checked by up to eight workers. If they do not accept it, it is checked again on
+  one thread, which decides the verdict.
 
-  How the work is shared depends on the size. A small export is finished by the first
-  thread. With more than 1,048,576 terms the workers start at once, and types are
-  admitted ahead of the checks that they rest on. With some 13 million, declarations of
-  related names are checked together, too. The Arena's wrong exports are small and never
-  come there by themselves. So @large-tests@ of them were put into a right export with
-  @large-terms@ terms, and @larger-tests@ into one with @larger-terms@, at the beginning,
-  in the middle and at the end. Each was rejected, and the longest right part of each was
-  accepted at the same place.
+  How the work is shared depends on the size. An export that needs few steps is finished
+  by the first thread. With more than 1,048,576 terms the workers start at once, and types
+  are admitted ahead of the checks that they rest on. With some 13 million behind the last
+  built-in declaration, those of related names are checked together, too. None of the
+  Arena's wrong exports has so many terms. So @large-tests@ of them were put into a right
+  export with @large-terms@ terms, and @larger-tests@ into one with @larger-terms@, at the
+  beginning, in the middle and at the end. Each was rejected, and a part of it that is
+  right was accepted at the same place.
 
   The [design notes](https://github.com/michaelreaton/Diesis/blob/@REV@/docs/design.md)
   describe the reduction order, universe comparisons and differences from Lean.

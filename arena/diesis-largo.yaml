@@ -17,29 +17,31 @@ description: |
   described by hand. All of this is tested, not proved. One condition is explained and not
   proved: no number that is handed in or made by a shift has more than 2,147,483,584 bits.
   The reader hands over none of more than 2^30 bits, and the machine looks at the size
-  before each shift. Once the machine has thrown an exception, nothing is accepted any
-  more. .NET is trusted, and so is con-leche's assumption that there is a model of set
+  before each shift. After an exception the checker does not use the machine to accept
+  anything. .NET is trusted, and so is con-leche's assumption that there is a model of set
   theory. [More](https://github.com/michaelreaton/Diesis/blob/@REV@/proving/largo/README.md).
 
   **What comes from con-leche** (revision `ee811ae`, Apache-2.0): the rules and the proof
   that they are consistent. Its check of a declaration runs here as data: 160,367
   numbers, which Lean's kernel has compared with con-leche's functions. So this is no
   second opinion on con-leche's rules. Ours are the translation into these numbers, the
-  machine in C# that runs them, and the proof that its compiled code gives only what
-  con-leche's check gives.
+  machine in C# that runs them, and the proof about its compiled code. In the model of
+  this code con-leche's check runs, with some answers that were derived from its rules and
+  not calculated by its functions.
 
   **What makes it fast:** for most definitions and theorems a search without any proof
   looks for the steps, and small methods in C# check each step. It is proved that these
   methods only make facts that hold by con-leche's rules. Where the search finds no way,
   the numbers check the declaration alone. The search never rejects anything.
 
-  The proof is about "accepted" only. "Rejected" carries none: mostly con-leche's check
-  says so, and in a few cases, such as a wrong projection, tested code of ours.
+  The proof is about "accepted" only. "Rejected" carries none. It comes from con-leche's
+  check or from code of ours that is tested, such as the reader.
   Like con-leche, it accepts the three standard axioms and fixed forms of
   `Lean.trustCompiler`, `Lean.ofReduceNat` and `Lean.ofReduceBool`. It declines
   all others, except a `sorryAx` that nothing uses. Like con-leche, it puts the basic
-  declarations such as `Nat` and `Eq` in front of every file. But a file that uses one of
-  them and does not declare it is rejected, as Lean rejects it.
+  declarations such as `Nat` and `Eq` in front of every file. But before it accepts a file,
+  it looks whether the file declares each of these that it uses. If not, it rejects the
+  file, as Lean does.
 language: csharp
 verified: true
 url: https://github.com/michaelreaton/Diesis

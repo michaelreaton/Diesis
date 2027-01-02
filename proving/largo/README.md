@@ -45,7 +45,7 @@ bash proving/largo/check.sh check
 
 This makes the model of the compiled machine again, compares it with [Compiled.lean](Proofs/Compiled.lean), and lets Lean check everything. It needs the .NET SDK, elan and git, and about a quarter of an hour on four processors, much of it for con-leche's own proofs. Lean gets con-leche from GitHub. The theorem is `Allegro.accepted_is_stored` in [Stored.lean](Proofs/Stored.lean).
 
-Other checkers than Lean have read the proof, too. On 1 January 2027 we wrote out the module `Stored` with everything that it needs, 536 MB, and [Diesis](../../README.md), con-leche and
+Other checkers than Lean have read the proof, too. On 1 January 2027 we wrote out its three theorems with everything that they rest on, 536 MB, and [Diesis](../../README.md), con-leche and
 [nanoda](https://github.com/ammkrn/nanoda_lib) accepted all of it, nanoda with no other axioms than `propext`, `Classical.choice` and `Quot.sound`.
 [One command](../../CONTRIBUTING.md#before-an-entry-goes-to-the-lean-kernel-arena) does that again before each entry in the Arena.
 

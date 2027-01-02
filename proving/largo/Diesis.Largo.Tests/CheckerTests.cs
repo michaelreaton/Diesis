@@ -255,6 +255,31 @@ public sealed class CheckerTests : IDisposable
         Assert.Equal(expected, Check([.. lines[..block], .. added, line.ToJsonString()]).Verdict);
     }
 
+    /// <summary>The names of the three usual axioms and of three that Lean had up to 4.34, and what they say. Under such a name nothing else may be assumed.</summary>
+    [Fact]
+    public void AcceptsSixAxiomsInTheirOwnFormAndInNoOther()
+    {
+        string[] lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "axioms.ndjson"));
+        Assert.Equal(Verdict.Accepted, Check(lines).Verdict);
+        int[] axioms = [.. Enumerable.Range(0, lines.Length).Where(i => lines[i].StartsWith("{\"axiom\"", StringComparison.Ordinal))];
+        Assert.Equal(6, axioms.Length);
+        foreach (int i in axioms)
+        {
+            // A proposition or a type that stands before it, and says something else.
+            JsonNode changed = JsonNode.Parse(lines[i])!;
+            changed["axiom"]!["type"] = (int)changed["axiom"]!["type"]! - 1;
+            string[] file = [.. lines];
+            file[i] = changed.ToJsonString();
+            Assert.NotEqual(Verdict.Accepted, Check(file).Verdict);
+            // The same under a name that it does not know.
+            file[i] = lines[i];
+            JsonNode name = JsonNode.Parse(lines[i])!["axiom"]!["name"]!;
+            int at = Array.FindIndex(lines, line => line.StartsWith($"{{\"in\":{name},", StringComparison.Ordinal));
+            file[at] = lines[at].Replace("\"str\":\"", "\"str\":\"my", StringComparison.Ordinal);
+            Assert.Equal(Verdict.Declined, Check(file).Verdict);
+        }
+    }
+
     [Fact]
     public void DeclinesAnAxiomThatItDoesNotKnow() =>
         // ∀ (p : Prop), p
