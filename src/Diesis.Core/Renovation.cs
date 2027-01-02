@@ -8,7 +8,7 @@ namespace Diesis;
 // The fresh arguments are shared by the two terms. Only continue if
 // applying through the major premise actually exposed an iota step.
 // The unit-like memo lives for one comparison, in one store and scope.
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     private bool TryPartialRecursor(ExprId s, ExprId t)
     {

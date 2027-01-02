@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using Diesis.Load;
+using Diesis.Tests.ReaderRoads;
 using Xunit;
 using static Diesis.Tests.TermArrays;
 
@@ -50,19 +49,6 @@ public sealed class Round30Slot230ReaderTests
         }
     }
 
-    private static string Show(object? value) => value switch
-    {
-        null => "null",
-        string text => text,
-        IEnumerable items => "[" + string.Join(",", items.Cast<object?>().Select(Show)) + "]",
-        ExportedDeclaration or Load.InductiveType or Load.ConstructorInfo or Load.RecursorInfo
-            => value.GetType().Name + "{" + string.Join(";", value.GetType()
-                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(p => p.GetIndexParameters().Length == 0)
-                .Select(p => p.Name + "=" + Show(p.GetValue(value)))) + "}",
-        _ => value.ToString()!,
-    };
-
     /// <summary>Reads the lines with the direct reading and without, and asserts the same outcome.</summary>
     private static ExportFile? Same(IEnumerable<string> lines, int chunk = 1 << 20)
         => Same(Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n"), chunk);
@@ -84,7 +70,7 @@ public sealed class Round30Slot230ReaderTests
             Assert.Equal(one.Exprs[Nth(i)], two.Exprs[Nth(i)]);
             Assert.Equal(one.Exprs.SupportMask(Nth(i)), two.Exprs.SupportMask(Nth(i)));
         }
-        Assert.Equal(one.Declarations.Select(Show), two.Declarations.Select(Show));
+        Assert.Equal(one.Declarations.Select(ReadResult.Describe), two.Declarations.Select(ReadResult.Describe));
         return two;
     }
 

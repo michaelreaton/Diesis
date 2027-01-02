@@ -11,7 +11,7 @@ namespace Diesis;
 /// The work and result counts cover the two parts of each frame in the same backing array.
 /// The traversal memo reports the sizes of its own arrays.
 /// </remarks>
-public readonly record struct SubstRetention(
+internal readonly record struct SubstRetention(
     long TrackedBytes,
     long WorkStackBytes,
     long ResultStackBytes,
@@ -38,7 +38,7 @@ public readonly record struct SubstRetention(
 /// without descending. On real terms this prunes the overwhelming majority of the walk.
 /// </para>
 /// </remarks>
-public static class Subst
+internal static class Subst
 {
     // Small beta reductions dominate call count and do not justify a dictionary. A traversal
     // that reaches this many visits is already expensive enough to pay for lazy DAG collapse.

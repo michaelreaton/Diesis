@@ -18,7 +18,7 @@ namespace Diesis.Cli;
 /// something else. Reading the declaration costs the five seconds of a parse, and guessing
 /// costs a thirteen-minute run that reports the wrong conclusion.
 /// </remarks>
-public static class ShowConstant
+internal static class ShowConstant
 {
     public static int Run(string path, string[] names, IResourceBudget? resourceBudget = null)
     {

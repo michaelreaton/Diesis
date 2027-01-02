@@ -29,7 +29,7 @@ public class NatArithmeticTests(NatArithmeticTests.Fixture f) : IClassFixture<Na
                 Assert.True(Tc.IsTrustedBuiltin(Sub("Nat", op)), $"Nat.{op} was not admitted as the built-in");
         }
 
-        public TypeChecker Tc => _prelude.Tc;
+        internal TypeChecker Tc => _prelude.Tc;
         public ExprArena Arena => _prelude.Arena;
 
         public static readonly string[] Operations =
