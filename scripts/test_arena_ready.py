@@ -296,6 +296,14 @@ class Ready(unittest.TestCase):
             said.append(tool["contents"](folder))
         self.assertEqual(len(set(said)), len(said), said)
 
+    def test_a_build_that_changes_the_commit_gives_no_entry(self):
+        # What is built then is not what the entry names.
+        self.write("arena/diesis.yaml", ENTRY.replace("mkdir -p", "echo '# more' >> checker.sh; mkdir -p"))
+        self.commit()
+        status, text = self.run_entry()
+        self.assertEqual((status, self.has_no_entry()), (1, True), text)
+        self.assertRegex(text, r"build: FAILED: .* without changes: M checker\.sh")
+
     def test_a_build_that_failed_is_not_finished_by_hand(self):
         self.write("arena/diesis.yaml", ENTRY.replace("chmod +x .dotnet/dotnet", "chmod +x .dotnet/dotnet; exit 3"))
         self.commit()
