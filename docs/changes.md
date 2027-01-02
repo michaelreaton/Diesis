@@ -51,6 +51,11 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
 
+**Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
+file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,
+so Diesis reads the frame of the format itself: the compressed part has to end where the checksum begins, and the checksum and the length have to fit. Where a compressed export comes from a pipe or a stream, the answer is DECLINED, with what to do.
+The tool from NuGet ended with an error of its own when the export came from a pipe, compressed or not. It reads a plain one now.
+
 ## Changes in 2.3.0
 
 **Please update if you prove C# methods.** This version repairs [models of C# methods](../proving/docs/compiled-code.md) that did not say what .NET does. 2.2.0 named the first two of these as
