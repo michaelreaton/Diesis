@@ -1041,7 +1041,7 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     public CodeAssembly Assembly { get; }
 
     /// <summary>What the file says of it. It is asked for each time, since it has a way into the file of its own, which stays when the file is closed.</summary>
-    private MethodDefinition Definition => Assembly.Metadata.GetMethodDefinition(Handle);
+    public MethodDefinition Definition => Assembly.Metadata.GetMethodDefinition(Handle);
 
     public MethodDefinitionHandle Handle { get; }
 
@@ -1211,6 +1211,9 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 
     public bool IsVirtual => (Definition.Attributes & MethodAttributes.Virtual) != 0;
 
+    /// <summary>Whether C# has another form for a call of it, as for a property or an operator.</summary>
+    public bool HasSpecialName => (Definition.Attributes & MethodAttributes.SpecialName) != 0;
+
     /// <summary>Whether it only says that there is such a method. The code for it stands elsewhere.</summary>
     public bool IsAbstract => (Definition.Attributes & MethodAttributes.Abstract) != 0;
 
@@ -1225,6 +1228,7 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
         string?[] names = ParameterNames();
         var written = new bool[names.Length];
         var marked = new bool[names.Length];
+        var onlyRead = new bool[names.Length];
         foreach (ParameterHandle handle in Definition.GetParameters())
         {
             Parameter parameter = Assembly.Metadata.GetParameter(handle);
@@ -1232,18 +1236,21 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
                 written[parameter.SequenceNumber - 1] = (parameter.Attributes & (ParameterAttributes.Out | ParameterAttributes.In)) == ParameterAttributes.Out;
             if (parameter.SequenceNumber >= 1 && parameter.SequenceNumber <= names.Length)
                 marked[parameter.SequenceNumber - 1] = Assembly.NullMarkOf(parameter, Definition) == 2 && !LeavesOutNull;
+            if (parameter.SequenceNumber >= 1 && parameter.SequenceNumber <= names.Length && Signature.ParameterTypes[parameter.SequenceNumber - 1].IsPlace)
+                onlyRead[parameter.SequenceNumber - 1] = Assembly.HasAttribute(parameter.GetCustomAttributes(), "System.Runtime.CompilerServices.IsReadOnlyAttribute")
+                    || Assembly.HasAttribute(parameter.GetCustomAttributes(), "System.Runtime.CompilerServices.RequiresLocationAttribute");
         }
         CilType nothing = Assembly.Types.GetPrimitiveType(PrimitiveTypeCode.Object);
         CilType?[] tested = TestedTypes();
         IEnumerable<CodeParameter> own = Signature.ParameterTypes.Select((t, i) => Functions.FirstOrDefault(f => f.Parameter == i) is { } function ? ObjectOf(function, names[i])
             : KnownTypes.FirstOrDefault(k => k.Parameter == i) is { } known ? new CodeParameter(names[i], nothing, false, false) { KnownType = known.Type }
             : tested[i] is { } one ? new CodeParameter(names[i], one, CodeTypes.HasPlace(one), false) { IsTested = true, MayBeNull = true }
-            : t.IsPlace ? new CodeParameter(names[i], t.Element!, true, written[i]) : new CodeParameter(names[i], t, CodeTypes.HasPlace(t), false) { MayBeNull = marked[i] && t.IsReference });
+            : t.IsPlace ? new CodeParameter(names[i], t.Element!, true, written[i]) { Way = written[i] ? ParameterWay.Out : onlyRead[i] ? ParameterWay.In : ParameterWay.Ref } : new CodeParameter(names[i], t, CodeTypes.HasPlace(t), false) { MayBeNull = marked[i] && t.IsReference });
         if (IsStatic) return [.. own];
         if (HasNoObject) return [new CodeParameter("self", nothing, false, false), .. own];
         TypeDefinitionHandle type = DeclaringType;
         CilType self = Assembly.Types.GetTypeFromDefinition(Assembly.Metadata, type, 0);
-        return [new CodeParameter("self", On is { } below ? below : Context.OfType.Count == 0 ? self : Assembly.Types.GetGenericInstantiation(self, [.. Context.OfType]), true, IsConstructor) { IsThis = true }, .. own];
+        return [new CodeParameter("self", On is { } below ? below : Context.OfType.Count == 0 ? self : Assembly.Types.GetGenericInstantiation(self, [.. Context.OfType]), true, IsConstructor) { IsThis = true, Way = CodeTypes.IsStruct(Assembly, type) ? ParameterWay.Ref : ParameterWay.Value }, .. own];
 
         // In place of a delegate, the object that it runs its method on.
         CodeParameter ObjectOf(CodeFunction function, string? name)
@@ -1303,12 +1310,19 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     /// The instructions of <see cref="BodyToFollow"/> that do something, for whoever knows what a method does when they are the ones that a compiler writes. There are none with a <c>try</c> block: the same instructions can
     /// say something else in it, and .NET does not run each of them there.
     /// </summary>
-    /// <exception cref="NotModeledException">The method names a type that .NET may not load.</exception>
+    /// <exception cref="NotModeledException">The method names a type that .NET may not load, or puts a value where one of another type belongs.</exception>
     public CilInstruction[] CodeToFollow()
     {
         MethodBodyBlock body = BodyToFollow();
-        return body.ExceptionRegions.Length > 0 ? [] : [.. CilCode.Read(body.GetILReader(), Display).Where(static i => i.Operation != ILOpCode.Nop)];
+        if (body.ExceptionRegions.Length > 0) return [];
+        List<CilInstruction> code = CilCode.Read(body.GetILReader(), Display);
+        if (OperandTypes.FindOther(this, LocalsOf(body), body, code) is var (_, construct)) throw new NotModeledException(construct, Display);
+        return [.. code.Where(static i => i.Operation != ILOpCode.Nop)];
     }
+
+    /// <summary>The types of the local variables.</summary>
+    public CilType[] LocalsOf(MethodBodyBlock body)
+        => body.LocalSignature.IsNil ? [] : [.. Assembly.Metadata.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(Assembly.Types, Context)];
 
     public MethodImplAttributes Implementation => Definition.ImplAttributes;
 
@@ -1405,6 +1419,17 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
     public override int GetHashCode() => HashCode.Combine(Assembly, Handle, Initializer, KnownTypes.Count, On?.Text);
 }
 
+/// <summary>How a method is given something.</summary>
+internal enum ParameterWay
+{
+    Value,
+    Ref,
+    Out,
+
+    /// <summary><c>in</c> or <c>ref readonly</c>: the place of somebody else, which the method does not write to.</summary>
+    In,
+}
+
 /// <summary>Something that a call hands to a method.</summary>
 /// <param name="Name">Its name, or null when the assembly has none.</param>
 /// <param name="Type">The type of the value. For a reference to a place, that of the value in it.</param>
@@ -1412,6 +1437,9 @@ internal sealed partial class CilMethod : IEquatable<CilMethod>
 /// <param name="IsOnlyWritten">Whether the method may not read what is there before: <c>out</c>, and <c>this</c> for a constructor.</param>
 internal sealed record CodeParameter(string? Name, CilType Type, bool IsPlace, bool IsOnlyWritten)
 {
+    /// <summary>The word with which C# gives it to a method. The struct that a method is called on is given in its place, too, and C# has no word for that.</summary>
+    public ParameterWay Way { get; init; }
+
     public bool IsThis { get; init; }
 
     /// <summary>Whether C# writes its type with a <c>?</c>, for a type whose variables have references.</summary>

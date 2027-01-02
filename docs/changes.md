@@ -43,6 +43,19 @@ The newest come first. Lines about speed are explained in [performance](performa
   and compared `a.Length` with `b.Length` for two methods that take both. Each parameter is compared with the one at the same place now. A claim about a method that can be overridden is true of that method alone, and says so now. An array and a list
   with the same elements are compared without `--claim same` too, and examples such as `(Level)(-1)` and `System.Int128.Parse("…")` are written so that C# reads them. A method that calls itself with such an `object` ended the program with an internal
   error, and is refused by name now.
+- **What a method does before it throws** ([294](https://github.com/michaelreaton/Diesis/issues/294)). `--propose` said of two methods that they give the same or throw the same exception, when one of them adds something to a list before it
+  throws and the other one does not. The caller finds the new element in the list. Such a claim is refused now. Where both may have changed the same things, the sentence says that it does not speak of what is in them after an exception. An
+  `int` and a `ref int` were compared as if they were the same. Now `ref`, `out`, `in` and a value are compared only with the same one. `in` and the struct that a method is called on may stand for a value when neither method changes
+  anything that it is given. And `--claim back` names the other type when one method gives a list and the other one takes an array. The theorems were true of the models. If you kept one about two methods, look at both once more.
+- **Examples that are C#** ([294](https://github.com/michaelreaton/Diesis/issues/294)). The sentences and examples of `--propose` did not compile for many methods. A span of `-1` and `2` was `(4294967295, 2)`, what a method left behind a
+  `ref` or an `out` was a number without a sign, and an enum had no name there. Now a span is `[-1, 2]`, and there are `int x = 0; Shop.IsOpen(ref x)`, `order.IsPaid()`, `order.Total`, `a + b` and `@for` for a parameter with such a name.
+  A parameter has one name in the whole sentence, and `--given` takes it, too. A record is `new Price(0, "EUR")`, and an object that C# cannot make with these fields is told by them. `NO` could come with an `int?` that has no value and a
+  `-1` in it, which .NET never makes: no example is like that now. And a method with a dictionary that has texts as keys ended `--propose` with an internal error, and gets its claim now. Our tests give every form to the C# compiler and run
+  the examples.
+- **A call stands there only where C# takes this very method for it** ([294](https://github.com/michaelreaton/Diesis/issues/294)). With `IsFree(long x)` beside `IsFree(int x, bool isMember = false)`, C# takes the second one for `Shop.IsFree(0)`. So
+  the example is `Shop.IsFree((long)0)`. Where no such text is known, the sentence has words: `the method Shop.IsFree(int) with 0`. That is so for a method beside one with `[OverloadResolutionPriority]`, for a struct that C# would copy
+  before the call, and for a list that is given to a method with an array. A condition such as "x and y are different places" is always said, also in a claim about two `out` parameters and nothing else, and it names the right ones
+  when a parameter is called `self`. `--given "_x == 0"` asks which input is meant when two can be. And a method that returns nothing and has an `out bool ok` "leaves true in ok": it does not "return true".
 - **A `long` that is made of a condition** ([284](https://github.com/michaelreaton/Diesis/issues/284)). For `long x = n is 1 or 2 ? 1L : 0L;` the model took `x ^ 1L` for a number of 32 bits, and so `x & y` and `x | y` with another one
   like it. Then `(uint)((ulong)~(x ^ 1L) >> 1)` was 2147483647 in the model, and is 4294967295 in .NET. Most methods with such a calculation were refused. They have a model now, with 64 bits.
 - **A number that does not fit its type** ([285](https://github.com/michaelreaton/Diesis/issues/285), [288](https://github.com/michaelreaton/Diesis/issues/288)). A static constructor can use a class with `LayoutKind.Explicit` in which a
@@ -50,6 +63,23 @@ The newest come first. Lines about speed are explained in [performance](performa
   struct already was. The rest is code that the C# compiler does not write: in CIL a constructor can also write the 2 itself, and a method can hand over 256 for a `byte`. Where .NET takes the lower bits of a number, the model now takes them too, also for the
   methods of `BigInteger`, `decimal`, `Int128`, `UInt128` and `Math`. A number that does not fit and is put into an `object`, a `bool` with a byte that is neither 0 nor 1, a `long` that is
   given for a smaller number, and a constant that is used as a field have no model.
+- **An array where a list belongs.** An array, a list, a span, a `Memory<T>` and a dictionary are all an array in a model. In CIL that the C# compiler does not write, a method can hand an array to a parameter for a list. .NET then reads the
+  array as if it were a list, and the model gave the length of the array. The same went for a span or memory in place of an array. Where a method hands on one of these five, keeps it, gives it back or calls something on it, Diesis now compares
+  the types, and refuses the method when they do not fit. The guide names [the places where it does not compare them yet](../proving/docs/compiled-code.md#spans). A write through a `ReadOnlySpan<T>` is refused as well: it can end
+  the process when a text or a table of the program is behind it, and C# has no such write without `Unsafe` or `MemoryMarshal`.
+- **What a constructor has not written yet.** In CIL, the constructor of a struct can use the object in a field before it has put one there, and a method can write into an interpolated text that it has not begun. .NET throws a
+  `NullReferenceException` then, or writes into an object of somebody else, and the model said nothing of it. Such methods are refused now. The C# compiler writes no such code. One case is open: a `Memory<T>` in such a field.
+- **Two questions, one in the other, before an exception** ([303](https://github.com/michaelreaton/Diesis/issues/303)). After `if (a) { text = ...; if (b) throw ...; }`, Diesis took what is known where `a` holds for what is known always: the culture of an
+  interpolated text, and what stands in the array of a `string.Format`. So the model named the exception of the method, and .NET could throw the one that it throws for a date which the calendar of the culture does not have, or the one
+  from the `ToString` of an object. C# can have such code. The same happened when an interpolated text began for the invariant culture in a `try` block, and after it again for another culture.
+- **A copy of an interpolated text** ([304](https://github.com/michaelreaton/Diesis/issues/304)). After `a = b = isLong ? new DefaultInterpolatedStringHandler(...) : new DefaultInterpolatedStringHandler(...)`, both variables have one array of .NET, and
+  each gives it back. Later two others get the same array. A method that makes such a copy is refused, and so is an exception whose constructor does.
+- **What the constructor of an exception does** ([305](https://github.com/michaelreaton/Diesis/issues/305)). A model says of an exception that it is thrown, and nothing of its constructor. So Diesis looked for what such a constructor must not do, and did not find everything:
+  a `Source` or `HelpLink` that a class of its own overrides, a `struct` that is not written, and a `static` field that is written as if it belonged to the object. Now it is the other way round: a constructor is accepted when each of its
+  instructions is one of those that are known to do nothing else. In the 99 libraries with which we count, the same 840 of 1,147 constructors are accepted as before.
+  Four forms of CIL that the C# compiler does not write are still open, such as an object of an `abstract` class: .NET throws another exception there than the model says.
+- **A message of .NET with one of your values in it** ([310](https://github.com/michaelreaton/Diesis/issues/310)). `ArgumentOutOfRangeException.ThrowIfGreaterThan(a, b)` and its relatives write both values into the message before they throw. For a type of your own that is its `ToString`, which can
+  throw something else or change something, and the model did not say so. Such a call is refused now, and so is one with a `DateTime`, which the calendar of the culture may not have. With numbers, `bool`, `char`, enums and texts it has a model as before.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
@@ -65,6 +95,16 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   other two are an unknown function. Theorems say that all elements are still there and that none stands before a smaller one. We compared .NET 10 and 11 with a stable
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
+- Writes through a part of an array, as in `BinaryPrimitives.WriteUInt32BigEndian(to.AsSpan(at), n)`, and loops that go on with the rest of a span or memory, as in
+  `rest = rest[1..]` ([250](https://github.com/michaelreaton/Diesis/issues/250)). The array may be null. A part of a `string` that a loop has cut can be given back.
+- An `out` struct that is filled field by field, as the code for vectors and matrices does it: `result.X = left.X + right.X; result.Y = …`. Where `result` could
+  be the variable `left`, the theorem states that it is another one. 1,214 methods in 99 public libraries got a model by this. A struct in a local variable
+  can be filled like that also in a method with `SkipLocalsInit`.
+
+**Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
+file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,
+so Diesis reads the frame of the format itself: the compressed part has to end where the checksum begins, and the checksum and the length have to fit. Where a compressed export comes from a pipe or a stream, the answer is DECLINED, with what to do.
+The tool from NuGet ended with an error of its own when the export came from a pipe, compressed or not. It reads a plain one now.
 
 ## Changes in 2.3.0
 

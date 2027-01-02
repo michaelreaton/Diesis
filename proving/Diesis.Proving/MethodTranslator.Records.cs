@@ -202,7 +202,7 @@ internal sealed partial class MethodTranslator
     private void RequireTrueOfOneObject(MethodModel model)
     {
         if (!model.IsTrueOfOne) throw Refuse(IsEqualityOfRecord(_method) ? "a record that may not be equal to itself" : "a comparison of objects");
-        MethodModel ofOne = new MethodTranslator(_method, new ModelValues(), _models) { _isOne = true, _roundsMeet = _roundsMeet, _asksForNull = _asksForNull }.Run();
+        MethodModel ofOne = new MethodTranslator(_method, new ModelValues(), _models) { _isOne = true, _roundsMeet = _roundsMeet, _asksForNull = _asksForNull, _partsArePlaces = _partsArePlaces }.Run();
         if (!ofOne.IsTrueOfOne) throw Refuse("a comparison of objects");
     }
 

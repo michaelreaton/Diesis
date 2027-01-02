@@ -20,6 +20,16 @@ namespace System
 
 namespace Diesis.Proving.Tests
 {
+    /// <summary>A number that writes itself in its own way, and not when it is above nine.</summary>
+    internal readonly struct ShyNumber(int number) : IComparable<ShyNumber>
+    {
+        private readonly int _number = number;
+
+        public int CompareTo(ShyNumber other) => _number.CompareTo(other._number);
+
+        public override string ToString() => _number > 9 ? throw new NotSupportedException() : "a number";
+    }
+
     /// <summary>Methods that call .NET where it throws with a text of its own. They are read in their compiled form.</summary>
     internal static class ProposedMessages
     {
@@ -40,6 +50,33 @@ namespace Diesis.Proving.Tests
                 + (RuntimeHelpers.IsReferenceOrContainsReferences<nint>() ? 8 : 0) + (RuntimeHelpers.IsReferenceOrContainsReferences<double>() ? 16 : 0) + (RuntimeHelpers.IsReferenceOrContainsReferences<string>() ? 32 : 0)
                 + (RuntimeHelpers.IsReferenceOrContainsReferences<object>() ? 64 : 0) + (RuntimeHelpers.IsReferenceOrContainsReferences<int[]>() ? 128 : 0) + number;
 
+        public static int AtMostFive(int number)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(number, 5);
+            return number;
+        }
+
+        /// <summary>.NET writes four values into this message.</summary>
+        public static int GreenOf(int green)
+        {
+            _ = System.Drawing.Color.FromArgb(1, green, 3);
+            return green;
+        }
+
+        /// <summary>Above nine, this throws what <see cref="ShyNumber.ToString"/> throws.</summary>
+        public static int AtMostFiveOfMyOwn(int number)
+        {
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(new ShyNumber(number), new ShyNumber(5));
+            return number;
+        }
+
+        /// <summary>The calendar of a culture may not have the day.</summary>
+        public static long NotBefore(DateTime day, DateTime first)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(day, first);
+            return day.Ticks;
+        }
+
         public static bool OfAStruct() => RuntimeHelpers.IsReferenceOrContainsReferences<(int, string)>();
     }
 
@@ -51,6 +88,8 @@ namespace Diesis.Proving.Tests
         [Theory]
         [InlineData(nameof(ProposedMessages.PortOf), 2)]
         [InlineData(nameof(ProposedMessages.WithOwnText), 2)]
+        [InlineData(nameof(ProposedMessages.AtMostFive), 1)]
+        [InlineData(nameof(ProposedMessages.GreenOf), 1)]
         [InlineData(nameof(ProposedMessages.KindsWithReferences), 0)]
         public void A_model_ends_as_the_method_does(string method, int kindsOfException)
         {
@@ -67,6 +106,17 @@ namespace Diesis.Proving.Tests
             }
             Assert.Equal(kindsOfException == 0, exceptions.Count == 0);
             if (method == nameof(ProposedMessages.WithOwnText)) Assert.Equal(kindsOfException, exceptions.Count);
+        }
+
+        /// <summary>.NET writes both values into its message before it throws.</summary>
+        [Theory]
+        [InlineData(nameof(ProposedMessages.AtMostFiveOfMyOwn))]
+        [InlineData(nameof(ProposedMessages.NotBefore))]
+        public void A_message_with_a_value_that_runs_other_code_to_write_itself_is_refused(string method)
+        {
+            Assert.Equal("a message of .NET with a value whose text may fail or change something", Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(Here, $"{typeof(ProposedMessages).FullName}.{method}")).Construct);
+            Assert.Throws<ArgumentOutOfRangeException>(static () => ProposedMessages.AtMostFiveOfMyOwn(6));
+            Assert.Throws<NotSupportedException>(static () => ProposedMessages.AtMostFiveOfMyOwn(10));
         }
 
         [Fact]

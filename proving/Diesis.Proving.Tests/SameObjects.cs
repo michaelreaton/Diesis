@@ -11,6 +11,7 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata.Ecma335;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Diesis.Proving.Tests;
 
@@ -181,10 +182,7 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
             if (!types[i].IsByRef) continue;
             _hasPlaces = true;
             // The value in the box is one of many calls.
-            if (types[i].GetElementType() is not { IsValueType: true } number) continue;
-            if (given[i] is { } value) given[i] = Copy(value);
-            // The place for an out parameter is there before the call. For a nullable number it is a variable of the caller.
-            else if (Nullable.GetUnderlyingType(number) is null) given[i] = RuntimeHelpers.GetUninitializedObject(number);
+            if (types[i].GetElementType() is { IsValueType: true } && given[i] is { } value) given[i] = Copy(value);
         }
         for (int i = 0; i < types.Length; i++)
         {
@@ -222,6 +220,30 @@ internal sealed class SameObjects(Random random, Func<FieldInfo, bool> mayBeWrit
         _before.Clear();
         foreach (Slot slot in SlotsOf(given, types))
             if (slot.Get() is { } there) _before.Add((slot.Owner, slot.Member, there));
+    }
+
+    /// <summary>Not every number is one that these structs of .NET can have in a field.</summary>
+    private static readonly Dictionary<Type, object> OfDotnet = new()
+    {
+        [typeof(bool)] = true, [typeof(nint)] = (nint)90, [typeof(nuint)] = (nuint)90, [typeof(decimal)] = 90.5m, [typeof(Int128)] = (Int128)90, [typeof(UInt128)] = (UInt128)90, [typeof(Half)] = (Half)90,
+        [typeof(DateTime)] = new DateTime(90, DateTimeKind.Utc), [typeof(DateTimeOffset)] = new DateTimeOffset(2001, 2, 3, 4, 5, 6, TimeSpan.FromHours(1)), [typeof(TimeSpan)] = new TimeSpan(90), [typeof(DateOnly)] = DateOnly.FromDayNumber(90),
+        [typeof(TimeOnly)] = new TimeOnly(90), [typeof(Guid)] = new Guid(90, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9), [typeof(Rune)] = new Rune('Z'), [typeof(Index)] = ^9, [typeof(Range)] = 9..^9,
+    };
+
+    /// <summary>What a variable has before a method writes it that may not read it. These are no zeros, so a model that takes it for zeros gives something else than the method. Null for a reference and for what only the stack has.</summary>
+    internal static object? Before(Type type)
+    {
+        if (!type.IsValueType || type.IsByRefLike) return null;
+        if (Nullable.GetUnderlyingType(type) is { } some) return Before(some);
+        if (OfDotnet.TryGetValue(type, out object? known)) return known;
+        if (type.IsEnum) return Enum.ToObject(type, 1);
+        if (type.IsPrimitive) return Convert.ChangeType(90, type, CultureInfo.InvariantCulture);
+        object made = RuntimeHelpers.GetUninitializedObject(type);
+        // Of all others, only a vector or matrix, a pair and a tuple can have any number in any field.
+        if (type.Assembly == typeof(object).Assembly && type.Namespace != "System.Numerics" && !type.IsAssignableTo(typeof(ITuple)) && !(type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))) return made;
+        foreach (FieldInfo field in FieldsOf(type))
+            if (field.FieldType.IsValueType) field.SetValue(made, Before(field.FieldType));
+        return made;
     }
 
     private IEnumerable<Place> PlacesFor(int parameter, Type element, object?[] given, Type[] types)

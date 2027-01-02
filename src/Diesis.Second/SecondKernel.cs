@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 
 namespace Diesis.Second;
@@ -61,13 +62,29 @@ public static class SecondKernel
     /// Whether the terms of axioms, definitions and theorems are checked. Without it only their names and
     /// universe parameters are, and everything about inductive types, recursors, quotients and arithmetic.
     /// </param>
+    /// <exception cref="IOException">The file could not be read to its end. That says nothing about the export, so there is no answer.</exception>
     public static SecondAnswer Check(Stream file, bool termsToo = true, CancellationToken cancel = default)
     {
         ArgumentNullException.ThrowIfNull(file);
         SecondAnswer? answer = null;
-        Thread thread = new(() => answer = Answer(file, termsToo, cancel), StackBytes);
+        ExceptionDispatchInfo? unread = null;
+        // An exception that leaves a thread ends the program, so it goes to the caller by hand.
+        Thread thread = new(
+            () =>
+            {
+                try
+                {
+                    answer = Answer(file, termsToo, cancel);
+                }
+                catch (IOException e)
+                {
+                    unread = ExceptionDispatchInfo.Capture(e);
+                }
+            },
+            StackBytes);
         thread.Start();
         thread.Join();
+        unread?.Throw();
         return answer!;
     }
 

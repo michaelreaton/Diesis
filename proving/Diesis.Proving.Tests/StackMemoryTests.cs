@@ -40,7 +40,7 @@ public class StackMemoryTests
     [InlineData("SpanOfAPart", "a span over memory")]
     [InlineData("SpanOfMore", "a span over memory")]
     [InlineData("GivenBack", "a span in a method that gives one back")]
-    [InlineData("InEachRound", "a loop that changes which array or object a variable has")]
+    [InlineData("InEachRound", "memory on the stack in a loop")]
     [InlineData("KeptForTheNextRound", "a reference, a pointer or a type parameter")]
     [InlineData("KeptAsANumberForTheNextRound", "the type nuint")]
     [InlineData("KeptBesideTheSpan", "a reference, a pointer or a type parameter")]

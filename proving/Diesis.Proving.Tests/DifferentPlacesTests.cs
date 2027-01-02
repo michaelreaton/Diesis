@@ -311,7 +311,7 @@ public class DifferentPlacesTests
     [Theory]
     [InlineData("Exchange", "ExchangeByACopy", CheckExport.ExitAccepted, "(apart1 : DifferentPlaces \"a\" \"b\")", ", where a and b are different places: ")]
     [InlineData("Raise", "RaiseTurned", CheckExport.ExitAccepted, "(apart1 : DifferentPlaces \"some\" \"all\") (apart2 : DifferentPlaces \"more\" \"each\")", "Raise.when some all apart1 = ")]
-    [InlineData("Exchange", "ExchangeAlmost", CheckExport.ExitRejected, "NO: ProposedPlaces.Exchange(", ", where a and b are different places: ")]
+    [InlineData("Exchange", "ExchangeAlmost", CheckExport.ExitRejected, "NO: int a = 0; int b = 0; ProposedPlaces.Exchange(ref a, ref b) leaves 0 in a and leaves 0 in b, but ExchangeAlmost leaves 0 in a and leaves 1 in b", ", where a and b are different places: ")]
     public void A_proposed_claim_says_which_places_are_different(string first, string second, int expected, string says, string alsoSays)
     {
         (int exit, string text) = ProposeTests.Propose($"{typeof(ProposedPlaces).FullName}.{first}", $"{typeof(ProposedPlaces).FullName}.{second}", "--claim", "same");

@@ -101,7 +101,11 @@ internal sealed class Gate : DeclarationGate
     /// checked, also when the file is another one by the time the check ends.
     /// </summary>
     public override Stream? Open()
-        => _options.WriteManifestPath is null && _options.JsonPath is null ? null : _read = HashedExport.Open(_exportPath);
+    {
+        if (_options.WriteManifestPath is null && _options.JsonPath is null) return null;
+        _read = HashedExport.Open(_exportPath, out Stream lines);
+        return lines;
+    }
 
     /// <summary>Called once the export is read and before anything is checked.</summary>
     public override void Attach(ExportFile file, Env env, TypeChecker tc)

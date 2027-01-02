@@ -80,6 +80,7 @@ internal static class Queries
     public static int Twice(int[] values) { IEnumerable<int> large = values.Where(x => x > 0); return large.Count() + large.Max(); }
     public static int AfterAChange(int[] values) { IEnumerable<int> positive = values.Where(x => x > 0); if (values.Length > 0) values[0] = 7; return positive.Count(); }
     public static int AfterAnotherOne(List<int> values) { IEnumerable<int> positive = values.Where(x => x > 0); values.Add(3); return positive.Count(); }
+    public static int AfterAnotherParameter(int[] values, int[] others) { IEnumerable<int> positive = values.Where(x => x > 0); values = others; return positive.Count() * 100 + values.Length; }
     public static int InEachRound(int[] values, int n) { int sum = 0; for (int i = 0; i < (n & 3); i++) sum += values.Count(x => x > i); return sum; }
 
     public static int AfterAnotherArray(int[] values, int[] others) { int[] some = values; IEnumerable<int> positive = some.Where(x => x > 0); some = others; return positive.Count() * 100 + some.Length; }
@@ -364,7 +365,6 @@ internal static class RefusedQueries
     public static int ChangesAnElement(Meter[] meters) { Meter first = meters.First(); first.Up(); return meters[0].Level; }
     public static int ChangesAnElementOfTheCopy(List<Meter> meters) { Meter[] copy = meters.ToArray(); if (copy.Length > 0) copy[0].Up(); return meters.Count(m => m.Level > 0); }
     public static int ChangesEachElement(Meter[] meters) => meters.Count(m => { m.Up(); return m.Level > 3; });
-    public static int AfterAnotherParameter(int[] values, int[] others) { IEnumerable<int> positive = values.Where(x => x > 0); values = others; return positive.Count() * 100 + values.Length; }
     public static int? OfMaybe(List<int?> values) => values.Sum();
     private static int Taken(IEnumerable<int> values) => values.Count();
     public static int PlainSum(int[] values) => values.Sum();

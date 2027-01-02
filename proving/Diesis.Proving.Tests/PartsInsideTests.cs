@@ -12,7 +12,7 @@ using Xunit;
 namespace Diesis.Proving.Tests;
 
 /// <summary>
-/// A part of an array is a copy in a model. So it must not leave a method inside of anything: who has it would not see what is written to the array afterwards.
+/// A part of an array must not leave a method inside of anything: in a model, who gets it has a copy, and would not see what is written to the array afterwards.
 /// </summary>
 public sealed class PartsInsideTests
 {

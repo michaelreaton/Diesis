@@ -63,6 +63,7 @@ public class CompiledCodeTests
     private const string QueriesInOrderOfReals = "Diesis.Samples.QueriesInOrderOfReals";
     /// <summary>Views of arrays. .NET cannot hand over a span by reflection, so methods that are given one are run by those that are given an array.</summary>
     private const string Spans = "Diesis.Samples.Spans";
+    private const string Parts = "Diesis.Samples.Parts";
 
     /// <summary>What .NET does to whole arrays.</summary>
     private const string ArrayMethods = "Diesis.Samples.ArrayMethods Diesis.Samples.SearchedArrays";
@@ -109,7 +110,11 @@ public class CompiledCodeTests
     /// <summary>Calculations with a <c>long</c> that is 1 or 0 because of a condition.</summary>
     private const string WideBools = "Diesis.Samples.WideBools";
 
-    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written;
+    /// <summary>Structs that are filled field by field. The model of a method that reads one such struct and fills another has a condition.</summary>
+    private const string Filled = "Diesis.Samples.FieldByField";
+    private const string FilledWithReals = "Diesis.Samples.FieldByFieldOfReals";
+
+    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or Filled or FilledWithReals;
 
     /// <summary>Counts of bits. The kernel can calculate them, and so it can what a <c>double</c> is made of.</summary>
     private const string Bits = "Diesis.Samples.Bits Diesis.Samples.DoublesOfBits";
@@ -147,6 +152,8 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 40, 450)]
     [InlineData(WideBools, true, 40, 550)]
     [InlineData(WideBools, false, 40, 550)]
+    [InlineData(Filled, true, 24, 450)]
+    [InlineData(Filled, false, 24, 450)]
     [InlineData(ArrayMethods, true, 24, 350)]
     [InlineData(ArrayMethods, false, 24, 350)]
     [InlineData(OfOneType, true, 24, 400)]
@@ -175,6 +182,8 @@ public class CompiledCodeTests
     [InlineData(Queries, false, 24, 1000)]
     [InlineData(Spans, true, 40, 700)]
     [InlineData(Spans, false, 40, 700)]
+    [InlineData(Parts, true, 40, 700)]
+    [InlineData(Parts, false, 40, 700)]
     [InlineData(Texts, true, 40, 1500)]
     [InlineData(Texts, false, 40, 1500)]
     [InlineData(LongSwitch, true, 120, 40)]
@@ -203,7 +212,7 @@ public class CompiledCodeTests
             var random = new Random(optimized ? 1 : 2);
             foreach ((MethodModel model, string name) in models.Methods)
             {
-                if (model.Method.Assembly.Path != path || IsGivenASpan(model)) continue;
+                if (model.Method.Assembly.Path != path || HasSpan(model)) continue;
                 MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
                 foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, inputs))
                 {
@@ -250,6 +259,10 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 400, 2900)]
     [InlineData(WideBools, true, 400, 4200)]
     [InlineData(WideBools, false, 400, 4200)]
+    [InlineData(Filled, true, 400, 7000)]
+    [InlineData(Filled, false, 400, 7000)]
+    [InlineData(FilledWithReals, true, 1000, 1500)]
+    [InlineData(FilledWithReals, false, 1000, 1500)]
     [InlineData(ArrayMethods, true, 400, 4000)]
     [InlineData(ArrayMethods, false, 400, 4000)]
     [InlineData(OfOneType, true, 400, 6000)]
@@ -290,6 +303,8 @@ public class CompiledCodeTests
     [InlineData(QueriesInOrderOfReals, false, 1000, 3000)]
     [InlineData(Spans, true, 400, 4500)]
     [InlineData(Spans, false, 400, 4500)]
+    [InlineData(Parts, true, 400, 4500)]
+    [InlineData(Parts, false, 400, 4500)]
     [InlineData(Texts, true, 1000, 25000)]
     [InlineData(Texts, false, 1000, 25000)]
     [InlineData(LongSwitch, true, 1000, 250)]
@@ -308,7 +323,7 @@ public class CompiledCodeTests
         var wrong = new List<string>();
         foreach ((MethodModel model, _) in models.Methods)
         {
-            if (model.Method.Assembly.Path != path || IsGivenASpan(model)) continue;
+            if (model.Method.Assembly.Path != path || HasSpan(model)) continue;
             MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
             foreach (object?[] input in CompiledCodeSupport.Inputs(CompiledCodeSupport.LeavesOf(model, compiled), random, inputs))
             {
@@ -345,7 +360,7 @@ public class CompiledCodeTests
     [Fact]
     public void Lean_reads_the_text_of_each_model_as_the_term_that_is_compared()
     {
-        CodeModels models = ModelsOf(CompiledCodeSupport.Samples(true), $"{Integers} {Corners} {Wide} {Bits} {Loops} {LoopNests} Diesis.Samples.Endless {Arrays} {Places} {Lists} {Generics} {Derived} {Functions} {Attempts} {Conditions} {Records} Diesis.Samples.RecordsOfReals {Recursions} Diesis.Samples.DeepRecursions {ArrayMethods} {Statics} {Reals} {Processors} {Spans} {Texts} {Words} {Placed} {LongSwitch} {Nulls} {Equality} {OfOneType} {InTwoWays} {Handed}", $"{BigIntegers} {Written} {Lookups}");
+        CodeModels models = ModelsOf(CompiledCodeSupport.Samples(true), $"{Integers} {Corners} {Wide} {Bits} {Loops} {LoopNests} Diesis.Samples.Endless {Arrays} {Places} {Lists} {Generics} {Derived} {Functions} {Attempts} {Conditions} {Records} Diesis.Samples.RecordsOfReals {Recursions} Diesis.Samples.DeepRecursions {ArrayMethods} {Statics} {Reals} {Processors} {Spans} {Parts} {Texts} {Words} {Placed} {LongSwitch} {Nulls} {Equality} {OfOneType} {InTwoWays} {Handed}", $"{BigIntegers} {Written} {Lookups} {Filled} {FilledWithReals}");
         if (Environment.GetEnvironmentVariable("DIESIS_SAMPLE_MODELS") is { Length: > 0 } write)
         {
             File.WriteAllText(write, models.Write());
@@ -368,8 +383,11 @@ public class CompiledCodeTests
     [InlineData(Generics)]
     [InlineData(Derived)]
     [InlineData(Written)]
+    [InlineData(Filled)]
+    [InlineData(FilledWithReals)]
     [InlineData(ArrayMethods)]
     [InlineData(Spans)]
+    [InlineData(Parts)]
     [InlineData(Statics)]
     [InlineData(Nulls)]
     [InlineData(OfOneType)]
@@ -574,7 +592,7 @@ public class CompiledCodeTests
     [InlineData("KeepsAnother", "a field for an array or object that others have")]
     [InlineData("IsShared", "a field for an array or object that others have")]
     [InlineData("TwoDimensions", "a reference, a pointer or a type parameter")]
-    [InlineData("Alternating", "a reference that is changed")]
+    [InlineData("Alternating", "a loop that changes which array or object a variable has")]
     [InlineData("Overlaid", "a type with a layout of its own")]
     [InlineData("Owner", "the field Owner (the type object)")]
     [InlineData("Written", "the instruction stind.ref")]
@@ -872,7 +890,6 @@ public class CompiledCodeTests
     [InlineData("TurnsRows", "a new array of objects")]
     [InlineData("TurnsAListOfRows", "a change in a list of objects that can change")]
     [InlineData("ClearsRows", "a new array of objects")]
-    [InlineData("TurnsASlice", "a part of an array in a method that changes such an array")]
     [InlineData("HasASack", "a copy of a struct that has an array or object")]
     [InlineData("WhileWalking", "a change in a list while a loop goes through it")]
     public void What_a_method_of_an_array_does_that_has_no_exact_model_is_refused_by_name(string method, string construct)
@@ -902,7 +919,7 @@ public class CompiledCodeTests
     [InlineData("RefusedApart.TwoElements", "two references that may be to one place")]
     [InlineData("RefusedApart.ElementsOfANewArray", "two references that may be to one place")]
     [InlineData("RefusedApart.ANewArrayTwice", "two references that may be to one place")]
-    [InlineData("RefusedApart.APartOfIt", "a part of an array in a method that changes such an array")]
+    [InlineData("RefusedApart.APartOfIt", "two references that may be to one place")]
     [InlineData("RefusedApart.WhileItIsWalked", "a change in a list while a loop goes through it")]
     public void A_method_that_does_not_know_its_delegate_or_whether_two_places_are_one_is_refused_by_name(string method, string construct)
     {
@@ -947,7 +964,6 @@ public class CompiledCodeTests
     [InlineData("ChangesAnElement", "a result that the caller may have already")]
     [InlineData("ChangesAnElementOfTheCopy", "a change of an object in an array")]
     [InlineData("ChangesEachElement", "a change of an object in an array")]
-    [InlineData("AfterAnotherParameter", "a reference that is changed")]
     [InlineData("OfMaybe", "the method System.Linq.Enumerable.Sum(System.Collections.Generic.IEnumerable<System.Nullable<int>>)")]
     public void A_query_that_has_no_exact_model_is_refused_by_name(string method, string construct)
     {
@@ -1341,7 +1357,8 @@ public class CompiledCodeTests
         return [.. bodies];
     }
 
-    private static bool IsGivenASpan(MethodModel model) => model.Method.Signature.ParameterTypes.Any(static p => p.Text.StartsWith("System.Span<", StringComparison.Ordinal) || p.Text.StartsWith("System.ReadOnlySpan<", StringComparison.Ordinal));
+    /// <summary>Reflection calls no method that is given a span or gives one. Its callers are compared.</summary>
+    private static bool HasSpan(MethodModel model) => model.Method.Signature.ParameterTypes.Add(model.Method.Signature.ReturnType).Any(static p => p.Text.StartsWith("System.Span<", StringComparison.Ordinal) || p.Text.StartsWith("System.ReadOnlySpan<", StringComparison.Ordinal));
 
     internal static CodeModels ModelsOf(string path, string name) => ModelsOf(path, name, "");
 

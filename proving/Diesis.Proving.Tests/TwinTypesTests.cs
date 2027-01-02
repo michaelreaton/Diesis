@@ -1448,7 +1448,7 @@ public sealed partial class TwinTypesTests
             });
             string path = Path.Combine(folder, "Written.dll");
             if (hasModel) Assert.Contains(".value #[]", CompiledCodeTests.ModelsOf(path, "User.Cast").Write(), StringComparison.Ordinal);
-            else Assert.Equal("null in place of a span", Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Cast")).Construct);
+            else Assert.Equal("a value of another type than its variable", Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "User.Cast")).Construct);
         });
 
     // ---- how they are written --------------------------------------------------------------

@@ -110,13 +110,10 @@ public class ChoicesTests
             IntoAnArrayOfArrays: a new array of objects
             KeepWhatIsGiven: a field for an array or object that others have
             OfAList: a change of an object in an array
-            OfAPart: a part of an array in a method that changes such an array
             OfAnArray: a change of an object in an array
             OfAnArrayOrGiven: a change of an object in an array
             OfRows: a change of an object in an array
             OfRowsAtPlaces: a change of an object in an array
-            OfTwoParts: a part of an array in a method that changes such an array
-            ParameterChanged: a reference that is changed
             PutBack: two references that may be to one place
             PutBackInAnArray: two references that may be to one place
             PutBackInAnElement: two references that may be to one place
@@ -130,8 +127,7 @@ public class ChoicesTests
             TwoPlacesOfOneBucket: two references that may be to one place
             UsesWhatComesBack: a result that the caller may have already
             WithBothTheSame: two references that may be to one place
-            WrittenThroughAPart: a part of an array in a method that changes such an array
-            Different places: AddAndRead AddedToTheOther AfterACaughtFault Both BothTurned ByCondition CalleeFills CalleeWrites FourWays GotoAfterAChoice InTwoLoops IntoAnother MakeNew MakeNewWithAName Mark OfAFieldThatMayBeNull OfTwoLists OfTwoListsWalked OfTwoTariffs OverALoop OverPairsOfLoops Peek PeekAt Pour PouredTwice PutBackBoth ReplacedByNull ReplacedLater ToADelegate TwoPlacesOfTwoBuckets WholeOrPart WholeSpans WithNull WritesBeforeItFails WritesInEachRound
+            Different places: AddAndRead AddedToTheOther AfterACaughtFault Both BothTurned ByCondition CalleeFills CalleeWrites FourWays GotoAfterAChoice InTwoLoops IntoAnother MakeNew MakeNewWithAName Mark OfAFieldThatMayBeNull OfTwoLists OfTwoListsWalked OfTwoTariffs OverALoop OverPairsOfLoops ParameterChanged Peek PeekAt Pour PouredTwice PutBackBoth ReplacedByNull ReplacedLater ToADelegate TwoPlacesOfTwoBuckets WholeOrPart WholeSpans WithNull WritesBeforeItFails WritesInEachRound WrittenThroughAPart
             """, string.Join("\n", refused.Select(static r => $"{r.Key}: {r.Value}").Append("Different places: " + string.Join(' ', conditions))), ignoreLineEndingDifferences: true);
     }
 }
