@@ -159,7 +159,7 @@ public sealed class KnownByNameTests(Xunit.Abstractions.ITestOutputHelper output
         ["System.Runtime.InteropServices.MemoryMarshal"] = "the same: MemoryRunTests, Pointers and Layouts",
         ["System.Runtime.Intrinsics.Vector128`1"] = "the same: MemoryRunTests, Lanes",
         ["System.Runtime.Serialization.SerializationInfo"] = "a constructor that is not looked at",
-        ["System.RuntimeFieldHandle"] = "only the name of a field, of which nobody knows what .NET makes: OneMemoryTests",
+        ["System.RuntimeFieldHandle"] = "that ldtoken gives it, so that it is not taken for a struct of the project, and in a model with one memory only the name of the field: OneMemoryTests",
         ["System.RuntimeMethodHandle"] = "the same for a method: OneMemoryTests",
         ["System.RuntimeTypeHandle"] = "a type as an object: TypeTests",
         ["System.StringComparer"] = "only which comparer a collection of a static field has, and none of its methods: InitializerTests",

@@ -33,14 +33,9 @@ internal static partial class CodeTypes
                     PrimitiveTypeCode.String => ModelType.Characters,
                     _ => throw new NotModeledException($"the type {number.Text}"),
                 };
-            case CilTypeKind.Generic when ElementOfList(number) is { } listed:
-                return ModelType.ArrayOf(Of(listed));
-            case CilTypeKind.Generic when ElementOfSpan(number) is { } seen:
-                return ModelType.ArrayOf(Of(seen));
-            case CilTypeKind.Generic when ElementOfMemory(number) is { } mem:
-                return ModelType.ArrayOf(Of(mem));
-            case CilTypeKind.Generic when PairOfDictionary(number) is var (key, value):
-                return ModelType.ArrayOf(ModelType.TupleOf([key.Is(PrimitiveTypeCode.String) ? ModelType.Text : Of(key), Of(value)]));
+            // No other type has an array as its model. `OperandTypes` asks the same question.
+            case CilTypeKind.Array or CilTypeKind.Generic when IsArrayInModels(number):
+                return ModelType.ArrayOf(PairOfDictionary(number) is var (key, value) ? ModelType.TupleOf([key.Is(PrimitiveTypeCode.String) ? ModelType.Text : Of(key), Of(value)]) : Of(ElementIn(number)));
             case CilTypeKind.Named when number.Text == "System.Decimal" && IsOfNet(number):
                 return ModelType.Decimal;
             case CilTypeKind.Named when number.Text == "System.Numerics.BigInteger" && IsOfNet(number, "System.Runtime.Numerics"):
@@ -53,8 +48,6 @@ internal static partial class CodeTypes
                 RequireFields(assembly, handle);
                 ModelRecord record = RecordOf(assembly, handle, number.Arguments);
                 return record is { IsInterface: true, Fields.Count: 0 } ? throw new NotModeledException("an interface") : ModelType.Of(record);
-            case CilTypeKind.Array:
-                return ModelType.ArrayOf(Of(number.Element!));
             default:
                 throw new NotModeledException("a reference, a pointer or a type parameter");
         }
@@ -83,7 +76,7 @@ internal static partial class CodeTypes
     /// </summary>
     public static (CilType Key, CilType Value)? PairOfDictionary(CilType type)
     {
-        if (type.Kind != CilTypeKind.Generic || type.Element!.Text is not (Collections + "Dictionary`2" or Collections + "IDictionary`2") || !IsOfNet(type.Element)) return null;
+        if (!IsDictionary(type)) return null;
         CilType key = type.Arguments[0];
         if (!key.Is(PrimitiveTypeCode.String))
         {
@@ -97,7 +90,15 @@ internal static partial class CodeTypes
     public static bool IsEnumerator(CilType type)
         => type.Kind == CilTypeKind.Generic && type.Element!.Text is Collections + "List`1.Enumerator" or Collections + "IEnumerator`1" && IsOfNet(type.Element);
 
-    private static bool IsOfNet(CilType type, string assembly = "System.Private.CoreLib")
+    /// <summary>
+    /// Whether a value of a type is an array in a model. Arrays, lists, spans and dictionaries are, and so many types of the code are one type of the model: that a value has the right one there says nothing.
+    /// </summary>
+    public static bool IsArrayInModels(CilType type)
+        => type.Kind == CilTypeKind.Array || (type.Kind == CilTypeKind.Generic && (IsDictionary(type) || ElementOfList(type) is not null || ElementShown(type) is not null));
+
+    private static bool IsDictionary(CilType type) => type.Kind == CilTypeKind.Generic && type.Element!.Text is Collections + "Dictionary`2" or Collections + "IDictionary`2" && IsOfNet(type.Element);
+
+    public static bool IsOfNet(CilType type, string assembly = "System.Private.CoreLib")
     {
         try
         {
@@ -169,7 +170,7 @@ internal static partial class CodeTypes
         if (type.Kind != CilTypeKind.Named) return type;
         (CodeAssembly assembly, TypeDefinitionHandle handle) = type.Assembly!.Resolve(type.Handle);
         return PrimitiveOf(assembly, assembly.NameOf(handle)) is { } code ? assembly.Types.GetPrimitiveType(code)
-            : type with { IsValueType = BaseOf(assembly, assembly.Metadata.GetTypeDefinition(handle)) is "System.ValueType" or "System.Enum" };
+            : type with { IsValueType = BaseOf(assembly, assembly.Metadata.GetTypeDefinition(handle)) is "System.ValueType" or "System.Enum" && assembly.NameOf(handle) != "System.Enum" };
     }
 
     /// <summary>The number type under an enum, else the type itself.</summary>

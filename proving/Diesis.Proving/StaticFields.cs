@@ -168,6 +168,9 @@ internal sealed partial class StaticFields
         {
             CilInstruction[] part = [.. code.GetRange(first, last - first + 1)];
             first = last + 1;
+            // What a part writes on the way to its end, on a way that it never goes, still has its zeros. The whole constructor says so.
+            foreach (CilInstruction inside in part[..^1])
+                if (!isKnownToEnd && inside.Operation == ILOpCode.Stsfld && OwnField(inside) is { } passed) fields.Problems.TryAdd(passed, Unknown);
             // A variable that another part has used does not begin with zero. It has to be written before it is read.
             bool sharesVariables = VariablesOf(part).Any(v => before.Contains(v) && !IsWrittenFirst(part, v));
             before.UnionWith(VariablesOf(part));

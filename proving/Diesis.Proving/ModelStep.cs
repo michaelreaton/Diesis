@@ -336,6 +336,9 @@ internal sealed class CodeState(
     /// <summary>Live <c>DefaultInterpolatedStringHandler</c> locals on throw-only paths, mapped to whether the provider is <c>CultureInfo.InvariantCulture</c>.</summary>
     public Dictionary<int, bool>? MessageHandlers { get; set; } = messageHandlers;
 
+    /// <summary>The local variables in which the constructor of an interpolated text has run on every way to here. With any other one nothing can be done.</summary>
+    public ImmutableHashSet<int> BegunTexts { get; set; } = [];
+
     /// <summary>Whether the value in each local came from an effect since the last branch. The code of a value that is read from there counts as if it did the same.</summary>
     public bool[] LocalHasEffect { get; } = localHasEffect ?? new bool[locals.Length];
 
@@ -435,12 +438,68 @@ internal sealed class CodeState(
 
     public int VariableCount => Arguments.Length + Locals.Length + Places.Length;
 
+    /// <summary>
+    /// Whether everything that is known in one state is known in the other, and nothing more, so that a way from here is a way from there. Only how many <see cref="Effects"/> there were, and where the code of each value
+    /// begins, may be different: that is asked within one block, and at its end <see cref="StackHasEffect"/> is what is left of it.
+    /// </summary>
+    public bool IsSameAs(CodeState other)
+        => Arguments.AsSpan().SequenceEqual(other.Arguments) && Locals.AsSpan().SequenceEqual(other.Locals) && Places.AsSpan().SequenceEqual(other.Places) && Stack.SequenceEqual(other.Stack)
+            && KeptBelow == other.KeptBelow && LocalHasEffect.AsSpan().SequenceEqual(other.LocalHasEffect) && StackHasEffect.AsSpan().SequenceEqual(other.StackHasEffect)
+            && BegunTexts.SetEquals(other.BegunTexts) && (MessageHandlers ?? []).Count == (other.MessageHandlers ?? []).Count && !(MessageHandlers ?? []).Except(other.MessageHandlers ?? []).Any()
+            && (FormatArrays ?? []).Count == (other.FormatArrays ?? []).Count
+            && (FormatArrays ?? []).All(a => other.FormatArrays!.TryGetValue(a.Key, out ModelValue?[]? items) && a.Value.AsSpan().SequenceEqual(items));
+
+    /// <summary>The state where ways come together: what all of them know.</summary>
+    /// <param name="states">The states at their ends, with as many values on the stack and as many of them <see cref="KeptBelow"/>.</param>
+    /// <param name="arguments">What the variables and the stack hold then.</param>
+    /// <param name="locals">The same for the local variables.</param>
+    /// <param name="places">The same for the places.</param>
+    /// <param name="stack">The same for the stack.</param>
+    public static CodeState WhereTheyMeet(CodeState[] states, ModelValue?[] arguments, ModelValue?[] locals, ModelValue?[] places, List<ModelValue> stack)
+        => new(arguments, locals, places, stack, MeetFormatArrays(states), MeetMessageHandlers(states),
+            [.. Enumerable.Range(0, locals.Length).Select(i => states.Any(s => s.LocalHasEffect[i]))], [.. Enumerable.Range(0, stack.Count).Select(i => states.Any(s => s.StackHasEffect[i]))])
+        {
+            KeptBelow = states[0].KeptBelow,
+            BegunTexts = states.Select(static s => s.BegunTexts).Aggregate(static (x, y) => x.Intersect(y)),
+        };
+
+    private static Dictionary<ModelValue, ModelValue?[]>? MeetFormatArrays(CodeState[] states)
+    {
+        if (states[0].FormatArrays is not { Count: > 0 } first) return null;
+        Dictionary<ModelValue, ModelValue?[]>? joined = null;
+        foreach ((ModelValue carrier, ModelValue?[] items) in first)
+        {
+            if (states.Skip(1).Any(s => s.FormatArrays is null || !s.FormatArrays.TryGetValue(carrier, out ModelValue?[]? other) || other.Length != items.Length))
+                continue;
+            var merged = new ModelValue?[items.Length];
+            bool ok = true;
+            for (int i = 0; i < items.Length; i++)
+            {
+                ModelValue? sample = items[i];
+                if (states.Skip(1).All(s => s.FormatArrays![carrier][i] == sample)) merged[i] = sample;
+                else { ok = false; break; }
+            }
+            if (ok) (joined ??= []).Add(carrier, merged);
+        }
+        return joined;
+    }
+
+    private static Dictionary<int, bool>? MeetMessageHandlers(CodeState[] states)
+    {
+        if (states[0].MessageHandlers is not { Count: > 0 } first) return null;
+        Dictionary<int, bool>? joined = null;
+        foreach ((int local, bool isInvariant) in first)
+            if (states.Skip(1).All(s => s.MessageHandlers is not null && s.MessageHandlers.TryGetValue(local, out bool other) && other == isInvariant))
+                (joined ??= []).Add(local, isInvariant);
+        return joined;
+    }
+
     public CodeState Copy()
     {
         var copy = new CodeState(
             [.. Arguments], [.. Locals], [.. Places], [.. Stack],
             FormatArrays is null ? null : FormatArrays.ToDictionary(static kv => kv.Key, static kv => (ModelValue?[])[.. kv.Value]),
-            MessageHandlers is null ? null : new Dictionary<int, bool>(MessageHandlers), [.. LocalHasEffect], stackHasEffect) { Effects = Effects, KeptBelow = KeptBelow, _untouched = _untouched };
+            MessageHandlers is null ? null : new Dictionary<int, bool>(MessageHandlers), [.. LocalHasEffect], stackHasEffect) { Effects = Effects, KeptBelow = KeptBelow, _untouched = _untouched, BegunTexts = BegunTexts };
         copy._begins.AddRange(_begins);
         return copy;
     }

@@ -235,7 +235,7 @@ internal sealed class ModelValue
 /// <remarks>
 /// Every rule here is part of what has to be trusted. There are only rules that make the model of a method
 /// independent of how the compiler wrote it down: a comparison that went through a variable,
-/// a test turned round, a conversion there and back, a calculation with two literals of a conversion.
+/// a test turned round, a conversion there and back, a calculation with two literals or a question about them.
 /// Nothing is calculated beyond that. Each rule is a true equation about the operations, and
 /// <c>CompiledCodeRuleTests</c> has each of them proved by the kernel.
 /// </remarks>
@@ -342,7 +342,8 @@ internal sealed partial class ModelValues
     public ModelValue Compare(ModelOperation operation, ModelValue a, ModelValue b)
     {
         Require(a.Type.IsBits && a.Type == b.Type);
-        return Make(operation, ModelType.Bool, 0, a, b);
+        ModelValue compared = Make(operation, ModelType.Bool, 0, a, b);
+        return a.IsLiteral && b.IsLiteral ? StaticFields.Calculated(this, compared, [a, b]) ?? compared : compared;
     }
 
     public ModelValue Bool(bool value) => value ? True : False;
@@ -481,16 +482,31 @@ internal sealed partial class ModelValues
     public ModelValue Length(ModelValue array)
     {
         Require(array.Type.Kind == ModelTypeKind.Array);
-        // An array keeps its length.
-        while (array.Operation == ModelOperation.SetElement) array = array.Arguments[0];
-        return array.Operation == ModelOperation.EmptyArray ? Literal(32, 0) : Make(ModelOperation.Length, ModelType.Bits32, 0, array);
+        array = OfTheSameLength(array);
+        return array.Operation switch
+        {
+            ModelOperation.EmptyArray => Literal(32, 0),
+            ModelOperation.NewArray => array.Arguments[0],
+            _ => Make(ModelOperation.Length, ModelType.Bits32, 0, array),
+        };
     }
 
     public ModelValue InRange(ModelValue index, ModelValue array)
     {
         Require(array.Type.Kind == ModelTypeKind.Array && index.Type == ModelType.Bits32);
-        while (array.Operation == ModelOperation.SetElement) array = array.Arguments[0];
-        return Make(ModelOperation.InRange, ModelType.Bool, 0, index, array);
+        array = OfTheSameLength(array);
+        return array.Operation == ModelOperation.NewArray ? Compare(ModelOperation.UnsignedLess, index, array.Arguments[0]) : Make(ModelOperation.InRange, ModelType.Bool, 0, index, array);
+    }
+
+    /// <summary>An array keeps its length when something is written into it.</summary>
+    private static ModelValue OfTheSameLength(ModelValue array)
+    {
+        while (true)
+        {
+            if (array.Operation is ModelOperation.SetElement) array = array.Arguments[0];
+            else if (array.Operation is ModelOperation.Copy) array = array.Arguments[2];
+            else return array;
+        }
     }
 
     public ModelValue NewArray(ModelType element, ModelValue length)
@@ -739,7 +755,7 @@ internal sealed partial class ModelValues
     /// <summary>What is in a place, seen from the value of its variable.</summary>
     public ModelValue At(ModelValue whole, ReadOnlySpan<PlaceStep> path)
     {
-        foreach (PlaceStep step in path) whole = step.Index is { } index ? Element(whole, index) : Below(whole, step.Field);
+        foreach (PlaceStep step in path) whole = step.Index is not { } index ? Below(whole, step.Field) : step.Count is { } count ? PartOf(whole, index, count) : Element(whole, index);
         return whole;
     }
 
@@ -750,6 +766,7 @@ internal sealed partial class ModelValues
     public ModelValue With(ModelValue whole, ReadOnlySpan<PlaceStep> path, ModelValue value)
     {
         if (path.Length == 0) return value;
+        if (path[0] is { Index: { } start, Count: { } count }) return WithPart(whole, start, count, value);
         if (path[0].Index is { } index) return SetElement(whole, index, With(Element(whole, index), path[1..], value));
         if (whole.Type.IsOptional) return Some(With(Content(whole), path[1..], value));
         var parts = new ModelValue[whole.Type.Parts.Count];
@@ -770,9 +787,41 @@ internal sealed partial class ModelValues
     /// <summary>The same where a model needs a value that nobody reads.</summary>
     private ModelValue Unread(ModelType type) => Explained(() => Zero(type));
 
+    /// <summary>A part of an array as an array of its own. The caller has made sure that it is one.</summary>
+    public ModelValue PartOf(ModelValue array, ModelValue start, ModelValue count) => Copy(array, start, NewArray(array.Type.Element!, count), Literal(32, 0), count);
+
+    /// <summary>
+    /// The array with something else in a part of it. What is known of the part only as elements that were written, or as something that was copied into it, is written into the array itself: the code has made sure
+    /// that both are inside of the part.
+    /// </summary>
+    public ModelValue WithPart(ModelValue array, ModelValue start, ModelValue count, ModelValue value)
+    {
+        ModelValue before = PartOf(array, start, count);
+        return Into(value) ?? Copy(value, Literal(32, 0), array, start, count);
+
+        ModelValue? Into(ModelValue part)
+            => part == before ? array
+                : part.Operation == ModelOperation.SetElement && Into(part.Arguments[0]) is { } around ? SetElement(around, Sum(start, part.Arguments[1]), part.Arguments[2])
+                : part.Operation == ModelOperation.Copy && Into(part.Arguments[2]) is { } into ? Copy(part.Arguments[0], part.Arguments[1], into, Sum(start, part.Arguments[3]), part.Arguments[4])
+                : part.Operation == ModelOperation.Select && Into(part.Arguments[1]) is { } one && Into(part.Arguments[2]) is { } other ? Select(part.Arguments[0], one, other)
+                : null;
+    }
+
+    /// <summary>The place of an element. One of a part is an element of the array.</summary>
+    public ModelPlace ElementOf(ModelPlace array, ModelValue index)
+        => array.Shown.Below(new PlaceStep(0, array.Path is [.., { IsPart: true, Index: { } start }] ? Sum(start, index) : index));
+
+    /// <summary>The place of a part of an array. A part of a part is a part of the array.</summary>
+    public ModelPlace PartOf(ModelPlace array, ModelValue start, ModelValue count)
+        => array.Shown.Below(new PlaceStep(0, array.Path is [.., { IsPart: true, Index: { } before }] ? Sum(before, start) : start, count));
+
+    /// <summary>Where something is in an array that is in a part of it. The caller has made sure that it is in the array, so there is no sum that is too large.</summary>
+    public ModelValue Sum(ModelValue start, ModelValue index)
+        => start.IsLiteral && start.Literal == 0 ? index : index.IsLiteral && index.Literal == 0 ? start : start.IsLiteral && index.IsLiteral ? Literal(32, start.Literal + index.Literal) : Binary(ModelOperation.Add, start, index);
+
     public ModelValue Address(ModelPlace place)
     {
-        string key = $"{place.Variable}: {string.Join(' ', place.Path.Select(static s => s.Index is { } i ? $"[{i.Id}]" : s.Field.ToString(CultureInfo.InvariantCulture)))}";
+        string key = $"{place.Variable}{(place.IsReadOnly ? " read" : "")}: {string.Join(' ', place.Path.Select(static s => s.Index is { } i ? $"[{i.Id}{(s.Count is { } count ? $"+{count.Id}" : "")}]" : s.Field.ToString(CultureInfo.InvariantCulture)))}";
         if (!_addresses.TryGetValue(key, out ModelValue? address))
             _addresses.Add(key, address = new ModelValue(ModelOperation.Address, ModelType.Address, [], 0, null, NextId) { Place = place });
         return address;

@@ -227,8 +227,6 @@ theorem nameNumber_is (good : Good m) {E : Env} (env : At m._runner._trees m._en
     (m.NameNumber name).ifReturns fun r => (Good r.2 ∧ Grows m r.2) ∧ ∃ n : Name, v = enc n ∧ r.1.toNat = nameNumber E n := by
   obtain ⟨C, K, P, hP, r⟩ := good
   unfold Compiled.Diesis.Largo.Machine.NameNumber
-  refine ask (fun _ => ?_) fun _ => trivial
-  refine ask (fun _ => ?_) fun _ => trivial
   refine after (run_gives r (vs := [enc E, v]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with
@@ -258,9 +256,6 @@ theorem opens_is (good : Good m) {E : Env} (env : At m._runner._trees m._environ
     (m.Opens field list).ifReturns fun r => (Good r.2 ∧ Grows m r.2) ∧ (r.1 = true → bytesOfText E a = some b) := by
   obtain ⟨C, K, P, hP, r⟩ := good
   unfold Compiled.Diesis.Largo.Machine.Opens
-  refine ask (fun _ => ?_) fun _ => trivial
-  refine ask (fun _ => ?_) fun _ => trivial
-  refine ask (fun _ => ?_) fun _ => trivial
   refine after (run_gives r (vs := [enc E, enc a, enc b]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with
@@ -282,7 +277,6 @@ theorem usePins_is (good : Good m) (i : BitVec 32) : (m.UsePins i).ifReturns fun
   refine ask (fun first => ?_) fun _ => trivial
   refine after (take_ok r.marks i) ?_
   rintro _ ⟨rfl, v, is⟩
-  refine ask (fun _ => ?_) fun _ => trivial
   refine after (run_gives r (vs := [v]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with
@@ -306,11 +300,8 @@ theorem declare_is (good : Good m) {E : Env} {pins : List NatOpPinSet} (env : At
   obtain ⟨C, K, P, hP, r⟩ := good
   unfold Compiled.Diesis.Largo.Machine.Declare
   refine ask (fun _ => trivial) fun some => ?_
-  refine ask (fun _ => ?_) fun _ => trivial
-  refine ask (fun _ => ?_) fun _ => trivial
   refine after (take_ok r.marks i) ?_
   rintro _ ⟨rfl, v, is⟩
-  refine ask (fun _ => ?_) fun _ => trivial
   refine after (run_gives r (vs := [enc pins, enc E, v]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with
@@ -342,7 +333,6 @@ theorem declareAnswered_is (good : Good m) {E : Env} (env : At m._runner._trees 
   obtain ⟨C, K, P, hP, r⟩ := good
   unfold Compiled.Diesis.Largo.Machine.DeclareAnswered
   refine ask (fun _ => trivial) fun some => ?_
-  iterate 5 refine ask (fun _ => ?_) fun _ => trivial
   refine after (run_gives r (vs := [enc E, v, enc type, enc l, enc value]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with

@@ -391,7 +391,205 @@ public sealed class HandWrittenCodeTests
         }, (path, _) =>
         {
             if (type.IsArray) Assert.Contains("Option.none", CompiledCodeTests.ModelsOf(path, "User.None").Write(), StringComparison.Ordinal);
-            else Assert.Equal("a result that is null", Reason(path, "User.None"));
+            else Assert.Equal("a value of another type than its variable", Reason(path, "User.None"));
+        });
+
+    /// <summary>
+    /// A struct in a local variable is filled field by field. .NET clears the variable before, or with the mark of <c>SkipLocalsInit</c> it does not: then the struct begins with anything, and the code may load only what it has
+    /// written. The names of the methods say what they load.
+    /// </summary>
+    [Fact]
+    public void A_struct_that_NET_does_not_clear_has_to_be_written_first()
+        => Check(static module =>
+        {
+            TypeBuilder pair = module.DefineType("Pair", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+            FieldBuilder x = pair.DefineField("X", typeof(int), FieldAttributes.Public), y = pair.DefineField("Y", typeof(int), FieldAttributes.Public);
+            pair.CreateType();
+            foreach (bool isCleared in (bool[])[true, false])
+            {
+                TypeBuilder user = module.DefineType(isCleared ? "Cleared" : "User", OnlyShared);
+                Uses("What_was_written", pair, static (_, s, x, y) => [.. Put(s, x), .. Put(s, y), (OpCodes.Ldloc, s)]);
+                Uses("What_was_written_in_another_order", pair, static (_, s, x, y) => [.. Put(s, y), .. Put(s, x), .. Put(s, y), (OpCodes.Ldloc, s)]);
+                Uses("One_field_of_the_whole", typeof(int), static (_, s, x, y) => [.. Put(s, x), (OpCodes.Ldloc, s), (OpCodes.Ldfld, x)]);
+                Uses("One_field_at_its_place", typeof(int), static (_, s, x, y) => [.. Put(s, x), (OpCodes.Ldloca, s), (OpCodes.Ldfld, x)]);
+                Uses("Zeros_that_the_code_writes", pair, static (_, s, x, y) => [(OpCodes.Ldloca, s), (OpCodes.Initobj, s.LocalType), .. Put(s, x), (OpCodes.Ldloc, s)]);
+
+                Uses("Half_a_struct", pair, static (_, s, x, y) => [.. Put(s, x), (OpCodes.Ldloc, s)]);
+                Uses("Half_a_struct_by_one_way", pair, static (code, s, x, y) =>
+                {
+                    Label end = code.DefineLabel();
+                    Write(code, [.. Put(s, x), OpCodes.Ldarg_0, (OpCodes.Brfalse, end), .. Put(s, y)]);
+                    code.MarkLabel(end);
+                    return [(OpCodes.Ldloc, s)];
+                });
+                Uses("The_other_field", typeof(int), static (_, s, x, y) => [.. Put(s, x), (OpCodes.Ldloc, s), (OpCodes.Ldfld, y)]);
+                Uses("A_field_that_is_dropped", typeof(int), static (_, s, x, y) => [.. Put(s, y), (OpCodes.Ldloca, s), (OpCodes.Ldfld, x), OpCodes.Pop, OpCodes.Ldarg_0]);
+                Uses("A_field_beside_itself", typeof(int), static (_, s, x, y) => [.. Put(s, y), (OpCodes.Ldloca, s), (OpCodes.Ldfld, x), OpCodes.Dup, OpCodes.Xor]);
+                Uses("A_field_before_it_is_written", typeof(int), static (_, s, x, y) => [(OpCodes.Ldloca, s), (OpCodes.Ldfld, x), .. Put(s, x), .. Put(s, y)]);
+                Uses("A_field_that_the_round_before_has_written", typeof(int), static (code, s, x, y) =>
+                {
+                    LocalBuilder left = code.DeclareLocal(typeof(int)), sum = code.DeclareLocal(typeof(int));
+                    Label again = code.DefineLabel();
+                    Write(code, [OpCodes.Ldc_I4_0, (OpCodes.Stloc, sum), OpCodes.Ldc_I4_3, (OpCodes.Stloc, left)]);
+                    code.MarkLabel(again);
+                    return [(OpCodes.Ldloc, sum), (OpCodes.Ldloca, s), (OpCodes.Ldfld, x), OpCodes.Add, (OpCodes.Stloc, sum), .. Put(s, x),
+                        (OpCodes.Ldloc, left), OpCodes.Ldc_I4_1, OpCodes.Sub, OpCodes.Dup, (OpCodes.Stloc, left), (OpCodes.Brtrue, again), (OpCodes.Ldloc, sum)];
+                });
+                user.CreateType();
+
+                void Uses(string name, Type gives, Func<ILGenerator, LocalBuilder, FieldInfo, FieldInfo, object[]> code)
+                {
+                    MethodBuilder method = user.DefineMethod(name, Shared, gives, [typeof(int)]);
+                    method.InitLocals = isCleared;
+                    ILGenerator il = method.GetILGenerator();
+                    Write(il, [.. code(il, il.DeclareLocal(pair), x, y), OpCodes.Ret]);
+                }
+            }
+
+            static object[] Put(LocalBuilder s, FieldInfo field) => [(OpCodes.Ldloca, s), OpCodes.Ldarg_0, (OpCodes.Stfld, field)];
+        }, static (path, loaded) =>
+        {
+            string[] known = ["One_field_at_its_place", "One_field_of_the_whole", "What_was_written", "What_was_written_in_another_order", "Zeros_that_the_code_writes"];
+            string[] unknown = ["A_field_before_it_is_written", "A_field_beside_itself", "A_field_that_is_dropped", "A_field_that_the_round_before_has_written", "Half_a_struct", "Half_a_struct_by_one_way", "The_other_field"];
+            // .NET runs each method beside its model.
+            string[][] found = [.. FieldByFieldTests.Found(path, "").Select(static line => line.Split('\t')).Where(static line => line[0] != "Refused")];
+            Assert.All(found, static line => Assert.Equal("Same", line[0]));
+            Assert.Equal([.. known.Concat(unknown).Select(static m => $"Cleared.{m}(int)").Order(StringComparer.Ordinal), .. known.Select(static m => $"User.{m}(int)")], found.Select(static line => line[1].Split(' ')[1]).Order(StringComparer.Ordinal));
+            Assert.All(unknown, method => Assert.Equal("a variable that is read before it is written", Reason(path, "User." + method)));
+        });
+
+    /// <summary>
+    /// What was there before need not even be a value of its type: a <c>bool</c> can be neither true nor false, and a date can have an offset that ends the process of whoever prints it. A method that asks a <c>bool</c> for both
+    /// has a model that does not mention it, and of a text nobody says what is in it. So nothing of the struct is left in the model of the caller. The call reads it all the same.
+    /// </summary>
+    [Fact]
+    public void A_call_that_reads_what_was_not_written_is_refused()
+        => Check(static module =>
+        {
+            TypeBuilder mark = module.DefineType("Mark", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+            FieldBuilder flag = mark.DefineField("Flag", typeof(bool), FieldAttributes.Public), number = mark.DefineField("Number", typeof(int), FieldAttributes.Public);
+            object[] ofThis = [OpCodes.Ldarg_0, (OpCodes.Ldfld, flag)];
+            MethodBuilder check = mark.DefineMethod("get_Check", MethodAttributes.Public, typeof(int), []), set = mark.DefineMethod("set_All", MethodAttributes.Public, typeof(void), [typeof(int)]);
+            Write(check.GetILGenerator(), [.. IsOneOrZero(check.GetILGenerator(), ofThis), OpCodes.Ret]);
+            Write(set.GetILGenerator(), [OpCodes.Ldarg_0, .. IsOneOrZero(set.GetILGenerator(), ofThis), (OpCodes.Stfld, number), OpCodes.Ldarg_0, OpCodes.Ldc_I4_0, (OpCodes.Stfld, flag), OpCodes.Ret]);
+            MethodBuilder setNumber = Setter("set_Number", number), setFlag = Setter("set_Flag", flag), getNumber = Getter(mark, "get_Number", number), getFlag = Getter(mark, "get_Flag", flag);
+            ConstructorBuilder writes = mark.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int), typeof(int)]);
+            Write(writes.GetILGenerator(), [OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, number), OpCodes.Ldarg_0, OpCodes.Ldarg_2, OpCodes.Ldc_I4_0, OpCodes.Cgt, (OpCodes.Stfld, flag), OpCodes.Ret]);
+            // It writes both fields, and before that it reads one.
+            ConstructorBuilder reads = mark.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+            Write(reads.GetILGenerator(), [OpCodes.Ldarg_0, .. IsOneOrZero(reads.GetILGenerator(), ofThis), OpCodes.Ldarg_1, OpCodes.Add, (OpCodes.Stfld, number), OpCodes.Ldarg_0, OpCodes.Ldc_I4_0, (OpCodes.Stfld, flag), OpCodes.Ret]);
+            mark.CreateType();
+
+            TypeBuilder named = module.DefineType("Named", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+            FieldBuilder text = named.DefineField("Text", typeof(string), FieldAttributes.Public), size = named.DefineField("Size", typeof(int), FieldAttributes.Public);
+            ConstructorBuilder name = named.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(string), typeof(int)]);
+            Write(name.GetILGenerator(), [OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, text), OpCodes.Ldarg_0, OpCodes.Ldarg_2, (OpCodes.Stfld, size), OpCodes.Ret]);
+            MethodBuilder getText = Getter(named, "get_Text", text);
+            named.CreateType();
+
+            TypeBuilder helpers = module.DefineType("Helpers", OnlyShared);
+            object[] ofArgument = [OpCodes.Ldarg_0, (OpCodes.Ldfld, flag)];
+            MethodBuilder textOf = Either("TextOf", typeof(string), [OpCodes.Ldarg_0, (OpCodes.Ldflda, number), (OpCodes.Call, typeof(int).GetMethod("ToString", [])!), OpCodes.Ret], [(OpCodes.Newobj, typeof(InvalidOperationException).GetConstructor([])!), OpCodes.Throw]);
+            MethodBuilder problemOf = Either("ProblemOf", typeof(Exception), [(OpCodes.Newobj, typeof(ArgumentException).GetConstructor([])!), OpCodes.Ret], [(OpCodes.Newobj, typeof(InvalidOperationException).GetConstructor([])!), OpCodes.Ret]);
+            MethodBuilder ofValue = helpers.DefineMethod("OfValue", Shared, typeof(int), [mark]);
+            Write(ofValue.GetILGenerator(), [.. IsOneOrZero(ofValue.GetILGenerator(), ofArgument), OpCodes.Ret]);
+            helpers.CreateType();
+
+            foreach (string where in (string[])["Cleared", "User", "Out"])
+            {
+                TypeBuilder user = module.DefineType(where, OnlyShared);
+                Uses("The_whole_by_a_constructor", mark, (_, at) => [.. at, OpCodes.Ldarg_0, OpCodes.Ldarg_0, (OpCodes.Call, writes), .. at, (OpCodes.Ldfld, number)]);
+                Uses("The_whole_with_a_text", named, (_, at) => [.. at, (OpCodes.Ldstr, "ok"), OpCodes.Ldarg_0, (OpCodes.Call, name), .. at, (OpCodes.Ldfld, size)]);
+
+                Uses("The_whole_by_its_setters", mark, (_, at) => [.. at, OpCodes.Ldarg_0, (OpCodes.Call, setNumber), .. at, OpCodes.Ldc_I4_1, (OpCodes.Call, setFlag), .. at, (OpCodes.Ldobj, mark), (OpCodes.Call, ofValue)]);
+                Uses("Getter_of_what_was_written", mark, (_, at) => [.. at, OpCodes.Ldarg_0, (OpCodes.Call, setNumber), .. at, .. at, (OpCodes.Call, getNumber), OpCodes.Ldc_I4_0, OpCodes.Cgt, (OpCodes.Call, setFlag), .. at, (OpCodes.Call, getNumber)]);
+
+                Uses("Half_by_a_setter", mark, (_, at) => [.. at, OpCodes.Ldarg_0, (OpCodes.Call, setNumber), .. at, (OpCodes.Ldobj, mark), (OpCodes.Call, ofValue), .. Clear(at, mark)]);
+                Uses("Setter_of_what_was_there", mark, (_, at) => [.. at, .. at, (OpCodes.Ldfld, flag), (OpCodes.Call, setFlag), .. at, OpCodes.Ldarg_0, (OpCodes.Call, setNumber), .. at, (OpCodes.Ldfld, number)]);
+                Uses("A_constructor_that_reads", mark, (_, at) => [.. at, OpCodes.Ldarg_0, (OpCodes.Call, reads), .. at, (OpCodes.Ldfld, number)]);
+                Uses("Getter_of_the_other_field", mark, (_, at) => [.. at, OpCodes.Ldarg_0, (OpCodes.Call, setNumber), .. at, (OpCodes.Call, getFlag), .. Clear(at, mark)]);
+                Uses("Getter_that_is_dropped", mark, (_, at) => [.. at, (OpCodes.Call, getFlag), OpCodes.Pop, .. Clear(at, mark), OpCodes.Ldarg_0]);
+                Uses("Getter_of_a_text", named, (_, at) => [.. at, (OpCodes.Call, getText), OpCodes.Pop, .. Clear(at, named), OpCodes.Ldarg_0]);
+                Uses("Getter", mark, (_, at) => [.. at, (OpCodes.Call, check), .. Clear(at, mark)]);
+                Uses("Setter", mark, (_, at) => [.. at, OpCodes.Ldarg_0, (OpCodes.Call, set), .. at, (OpCodes.Ldfld, number)]);
+                Uses("Value", mark, (_, at) => [.. at, (OpCodes.Ldobj, mark), (OpCodes.Call, ofValue), .. Clear(at, mark)]);
+                Uses("Text", mark, (_, at) => [.. at, (OpCodes.Call, textOf), OpCodes.Pop, .. Clear(at, mark), OpCodes.Ldarg_0]);
+                Uses("Problem", mark, (_, at) => [.. at, (OpCodes.Call, problemOf), OpCodes.Throw]);
+                Uses("Problem_in_a_filter", mark, (code, at) =>
+                {
+                    LocalBuilder gives = code.DeclareLocal(typeof(int));
+                    code.BeginExceptionBlock();
+                    Write(code, [(OpCodes.Ldc_I4, 100), OpCodes.Ldarg_0, OpCodes.Div, (OpCodes.Stloc, gives)]);
+                    code.BeginExceptFilterBlock();
+                    Write(code, [OpCodes.Pop, .. at, (OpCodes.Call, check), OpCodes.Ldc_I4_1, OpCodes.Ceq]);
+                    code.BeginCatchBlock(null!);
+                    Write(code, [OpCodes.Pop, OpCodes.Ldc_I4_7, (OpCodes.Stloc, gives)]);
+                    code.EndExceptionBlock();
+                    return [.. Clear(at, mark), (OpCodes.Ldloc, gives)];
+                });
+                Uses("Number_as_text", typeof(int), (_, at) => [.. at, (OpCodes.Call, typeof(int).GetMethod("ToString", [])!), OpCodes.Pop, .. Clear(at, typeof(int)), OpCodes.Ldarg_0]);
+                Uses("Decimal_as_text", typeof(decimal), (_, at) => [.. at, (OpCodes.Call, typeof(decimal).GetMethod("ToString", [])!), OpCodes.Pop, .. Clear(at, typeof(decimal)), OpCodes.Ldarg_0]);
+                Uses("Enum_as_text", typeof(DayOfWeek), (_, at) => [.. at, (OpCodes.Constrained, typeof(DayOfWeek)), (OpCodes.Callvirt, typeof(object).GetMethod("ToString", [])!), OpCodes.Pop, .. Clear(at, typeof(DayOfWeek)), OpCodes.Ldarg_0]);
+                Uses("Date_as_text", typeof(DateTimeOffset), (_, at) => [(OpCodes.Call, typeof(CultureInfo).GetProperty("InvariantCulture")!.GetMethod!), (OpCodes.Ldstr, "{0}"), .. at, (OpCodes.Ldobj, typeof(DateTimeOffset)),
+                    (OpCodes.Box, typeof(DateTimeOffset)), (OpCodes.Call, typeof(string).GetMethod("Format", [typeof(IFormatProvider), typeof(string), typeof(object)])!), (OpCodes.Newobj, typeof(ArgumentException).GetConstructor([typeof(string)])!), OpCodes.Throw]);
+                Uses("Object_of_it", typeof(int?), (_, at) => [.. at, (OpCodes.Ldobj, typeof(int?)), (OpCodes.Box, typeof(int?)), OpCodes.Pop, .. Clear(at, typeof(int?)), OpCodes.Ldarg_0]);
+                user.CreateType();
+
+                void Uses(string name, Type type, Func<ILGenerator, object[], object[]> code)
+                {
+                    MethodBuilder method = user.DefineMethod(name, Shared, typeof(int), where == "Out" ? [typeof(int), type.MakeByRefType()] : [typeof(int)]);
+                    if (where == "Out") method.DefineParameter(2, ParameterAttributes.Out, "result");
+                    method.InitLocals = where != "User";
+                    ILGenerator il = method.GetILGenerator();
+                    object[] given = code(il, where == "Out" ? [OpCodes.Ldarg_1] : [(OpCodes.Ldloca, il.DeclareLocal(type))]);
+                    Write(il, given is [.., OpCode last] && last == OpCodes.Throw ? given : [.. given, OpCodes.Ret]);
+                }
+            }
+
+            // At the end each `out` parameter has a value.
+            static object[] Clear(object[] at, Type type) => [.. at, (OpCodes.Initobj, type)];
+
+            // 1 for a bool, and 2 for what is none.
+            static object[] IsOneOrZero(ILGenerator code, object[] load)
+            {
+                Label one = code.DefineLabel(), end = code.DefineLabel();
+                return [.. load, OpCodes.Ldc_I4_1, (OpCodes.Beq, one), .. load, OpCodes.Ldc_I4_0, (OpCodes.Beq, one), OpCodes.Ldc_I4_2, (OpCodes.Br, end), one, OpCodes.Ldc_I4_1, end];
+            }
+
+            // As the compiler makes them for `{ get; set; }`. The first reads nothing of the struct, and the second only its field.
+            MethodBuilder Setter(string name, FieldBuilder field)
+            {
+                MethodBuilder setter = mark.DefineMethod(name, MethodAttributes.Public, typeof(void), [field.FieldType]);
+                Write(setter.GetILGenerator(), [OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, field), OpCodes.Ret]);
+                return setter;
+            }
+
+            static MethodBuilder Getter(TypeBuilder type, string name, FieldBuilder field)
+            {
+                MethodBuilder getter = type.DefineMethod(name, MethodAttributes.Public, field.FieldType, []);
+                Write(getter.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Ldfld, field), OpCodes.Ret]);
+                return getter;
+            }
+
+            MethodBuilder Either(string name, Type gives, object[] forABool, object[] forNone)
+            {
+                MethodBuilder method = helpers.DefineMethod(name, Shared, gives, [mark.MakeByRefType()]);
+                ILGenerator il = method.GetILGenerator();
+                Label isBool = il.DefineLabel();
+                Write(il, [.. IsOneOrZero(il, ofArgument), OpCodes.Ldc_I4_1, (OpCodes.Beq, isBool), .. forNone, isBool, .. forABool]);
+                return method;
+            }
+        }, static (path, loaded) =>
+        {
+            string[] known = ["Getter_of_what_was_written", "The_whole_by_a_constructor", "The_whole_by_its_setters", "The_whole_with_a_text"], never = ["A_constructor_that_reads"];
+            string[] unknown = ["Date_as_text", "Decimal_as_text", "Enum_as_text", "Getter", "Getter_of_a_text", "Getter_of_the_other_field", "Getter_that_is_dropped", "Half_by_a_setter", "Number_as_text", "Object_of_it", "Problem", "Problem_in_a_filter", "Setter", "Setter_of_what_was_there", "Text", "Value"];
+            // This comes first: when .NET runs one of these, the process can end.
+            Assert.All(unknown.Concat(never), method => Assert.All((string[])["User.", "Out."], type => Assert.Equal("a variable that is read before it is written", Reason(path, type + method))));
+            Assert.All(never, method => Assert.Equal("a variable that is read before it is written", Reason(path, "Cleared." + method)));
+            string[][] found = [.. FieldByFieldTests.Found(path, "").Select(static line => line.Split('\t')).Where(static line => line[0] != "Refused")];
+            Assert.All(found, static line => Assert.Equal("Same", line[0]));
+            Assert.Equal([.. known.Concat(unknown).Select(static m => "Cleared." + m).Concat(known.SelectMany(static m => (string[])["Out." + m, "User." + m])).Order(StringComparer.Ordinal)],
+                found.Select(static line => line[1].Split(' ')[1].Split('(')[0]).Where(static m => m.Split('.')[0] is "Cleared" or "User" or "Out").Order(StringComparer.Ordinal));
         });
 
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>
@@ -418,7 +616,7 @@ public sealed class HandWrittenCodeTests
             MethodInfo SortOf(Type type) => type.GetMethods().Single(static m => m.Name == "Sort" && m.GetGenericArguments().Length == 1 && m.GetParameters().Length == 1).MakeGenericMethod(sorted);
         }, (path, loaded) =>
         {
-            Assert.Equal("a value of another type than its place", Reason(path, "User.Use"));
+            Assert.Equal("a value of another type than its variable", Reason(path, "User.Use"));
             if (elements != typeof(int) || isOfSpan) return;
             int[] given = [2, 1, 4, 3];
             loaded.GetType("User")!.GetMethod("Use")!.Invoke(null, [given]);
@@ -731,8 +929,8 @@ public sealed class HandWrittenCodeTests
             user.CreateType();
         }, (path, loaded) =>
         {
-            foreach (string name in (string[])["Wide", "Text", "Exact", "Root", "OnNull"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
-            foreach (string name in (string[])["OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("arithmetic with objects", Reason(path, "User." + name));
+            foreach (string name in (string[])["Text", "Exact", "Root"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
+            foreach (string name in (string[])["Wide", "OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("a value of another type than its variable", Reason(path, "User." + name));
             // On x64 .NET refuses the three numbers that are made of an Int128 as well. On Arm64 it runs them, so what they give depends on the processor.
             foreach (string name in (string[])["OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"])
             {
@@ -875,13 +1073,14 @@ public sealed class HandWrittenCodeTests
         return method;
     }
 
-    private static void Write(ILGenerator code, IEnumerable<object> instructions)
+    internal static void Write(ILGenerator code, IEnumerable<object> instructions)
     {
         foreach (object one in instructions)
         {
             switch (one)
             {
                 case OpCode alone: code.Emit(alone); break;
+                case Label here: code.MarkLabel(here); break;
                 case (OpCode operation, int number): code.Emit(operation, number); break;
                 case (OpCode operation, long number): code.Emit(operation, number); break;
                 case (OpCode operation, double number): code.Emit(operation, number); break;
@@ -909,6 +1108,56 @@ public sealed class HandWrittenCodeTests
             return problem.InnerException!.GetType();
         }
     }
+
+    /// <summary>C# has no call for a method with a name that it cannot write, and none for one of two that differ only in what they give. A property that is read with a list has one only where it is that of the whole type.</summary>
+    [Fact]
+    public void What_CSharp_cannot_name_is_told_in_words()
+        => Check(module =>
+        {
+            TypeBuilder box = module.DefineType("Box", TypeAttributes.Public | TypeAttributes.Sealed);
+            FieldBuilder field = box.DefineField("a b", typeof(int), FieldAttributes.Public);
+            box.DefineDefaultConstructor(MethodAttributes.Public);
+            box.CreateType();
+            // C# can name this one, with a sign before it.
+            TypeBuilder word = module.DefineType("class", TypeAttributes.Public | TypeAttributes.Sealed);
+            FieldBuilder number = word.DefineField("X", typeof(int), FieldAttributes.Public);
+            word.DefineDefaultConstructor(MethodAttributes.Public);
+            word.CreateType();
+            // A parameter without a name gets one from us, and not that of a type or of a namespace.
+            TypeBuilder[] named = [module.DefineType("argument1", TypeAttributes.Public | TypeAttributes.Sealed), module.DefineType("argument2.Thing", TypeAttributes.Public | TypeAttributes.Sealed)];
+            FieldBuilder[] fields = [.. named.Select(static t => t.DefineField("X", typeof(int), FieldAttributes.Public))];
+            foreach (TypeBuilder one in named)
+            {
+                one.DefineDefaultConstructor(MethodAttributes.Public);
+                one.CreateType();
+            }
+            TypeBuilder odd = module.DefineType("Odd", OnlyShared);
+            Method(odd, "Once", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "Twice", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "Twice", Shared, typeof(uint), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "c d", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            odd.DefineProperty("e f", PropertyAttributes.None, typeof(int), []).SetGetMethod(Method(odd, "get_e f", Shared | MethodAttributes.SpecialName, typeof(int), [], OpCodes.Ldc_I4_1));
+            odd.DefineProperty("At", PropertyAttributes.None, typeof(int), [typeof(int)]).SetGetMethod(Method(odd, "get_At", Shared | MethodAttributes.SpecialName, typeof(int), [typeof(int)], OpCodes.Ldarg_0));
+            Method(odd, "IsNotZero", Shared, typeof(bool), [box], OpCodes.Ldarg_0, (OpCodes.Ldfld, field), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            Method(odd, "HasX", Shared, typeof(bool), [word], OpCodes.Ldarg_0, (OpCodes.Ldfld, number), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            Method(odd, "HasBoth", Shared, typeof(bool), named, OpCodes.Ldarg_0, (OpCodes.Ldfld, fields[0]), OpCodes.Ldarg_1, (OpCodes.Ldfld, fields[1]), OpCodes.Or, OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            odd.CreateType();
+        }, (path, _) =>
+        {
+            using (CodeLibrary library = CodeLibrary.Beside(path))
+            {
+                CodeAssembly own = library.Open(path);
+                Assert.Equal([("Once", "Odd.Once(x)"), ("Twice", null), ("Twice", null), ("c d", null), ("get_e f", null), ("get_At", null), ("IsNotZero", "Odd.IsNotZero(x)"), ("HasX", "Odd.HasX(x)"), ("HasBoth", "Odd.HasBoth(x, x)")],
+                    CodeModels.Find(own, "Odd").Select(static m => (m.Name, CallText.Of(m, [.. m.Parameters.Select(static _ => "x")]))));
+            }
+            foreach ((string method, string says) in ((string, string)[])[("Odd.IsNotZero", "NO: Odd.IsNotZero(a Box with a b = 0) returns false"), ("Odd.HasX", "NO: Odd.HasX(new @class { X = 0 }) returns false"),
+                ("Odd.HasBoth", "For every argument1 argument1_, argument2.Thing argument2_: Odd.HasBoth(argument1_, argument2_) returns true.")])
+            {
+                var text = new StringWriter();
+                Assert.Equal(CheckExport.ExitRejected, ConsoleOfTest.Run(() => ProposeCommand.Run([path, method], static (_, run) => run()), text, both: true));
+                Assert.Contains(says, text.ToString(), StringComparison.Ordinal);
+            }
+        });
 
     private static string Reason(string path, string method) => Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, method)).Construct;
 

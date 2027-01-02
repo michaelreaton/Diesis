@@ -514,6 +514,7 @@ public class CodeProofsTests
         (int exit, string output, string error) = Account(folder, false, CompiledCodeSupport.Samples(true));
         Assert.Equal((CheckExport.ExitAccepted, ""), (exit, error));
         Assert.StartsWith("1 of 1 claim proved for the code that was loaded.\n  Both kernels of Diesis have checked the proofs.\n", output, StringComparison.Ordinal);
+        Assert.Contains("\nMeasured in the run of ", output, StringComparison.Ordinal);
         Assert.Contains("1 old test ", output, StringComparison.Ordinal);
         Assert.Contains("\n  1 in the statement of a theorem.\n", output, StringComparison.Ordinal);
         Assert.Contains("a model and no theorem, so only tests look at them:\n", output, StringComparison.Ordinal);
@@ -538,7 +539,7 @@ public class CodeProofsTests
         Assert.Equal(CheckExport.ExitRefused, exit);
         Assert.Contains("No theorem is about this build of it.", output, StringComparison.Ordinal);
         Assert.DoesNotContain("in the statement of a theorem", output, StringComparison.Ordinal);
-        Assert.DoesNotContain("Measured", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("Measured in the run of", output, StringComparison.Ordinal);
     });
 
     /// <summary>The kernel and the old test disagree: one of the three has to be looked at, and nobody may miss it.</summary>
