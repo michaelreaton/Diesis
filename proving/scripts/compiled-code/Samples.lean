@@ -483,6 +483,11 @@ structure Compiled.Diesis.Samples.Dot where
 structure Compiled.System.Text.Rune where
   _value : BitVec 32
 
+/-- `class Diesis.Samples.Spool` -/
+structure Compiled.Diesis.Samples.Spool where
+  Items : Array (BitVec 32)
+  Head : BitVec 32
+
 /-- `class Diesis.Samples.Payment` -/
 structure Compiled.Diesis.Samples.Payment where
   Cents : BitVec 64
@@ -757,14 +762,15 @@ def Compiled.Diesis.Samples.Integers.Sign (x : BitVec 32) : Dotnet.Outcome (BitV
 
 /-- `int Diesis.Samples.Integers.Fee(int amount, Diesis.Samples.Kind kind)` -/
 def Compiled.Diesis.Samples.Integers.Fee (amount : BitVec 32) (kind : BitVec 8) : Dotnet.Outcome (BitVec 32) :=
-  let next1 (a1 : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-    .value (if (1000#32).slt a1 then 1000#32
-            else a1)
   let v1 : BitVec 32 := kind.setWidth 32
-  if v1 = 0#32 then next1 1#32
-  else if v1 = 7#32 then next1 (amount.sdiv 100#32)
-  else if v1 = 200#32 then next1 (amount.sdiv 50#32)
-  else .throws .argumentOutOfRange
+  if v1 = 0#32 then .value 1#32
+  else
+    let next1 (a1 : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+      .value (if (1000#32).slt a1 then 1000#32
+              else a1)
+    if v1 = 7#32 then next1 (amount.sdiv 100#32)
+    else if v1 = 200#32 then next1 (amount.sdiv 50#32)
+    else .throws .argumentOutOfRange
 
 /-- `int Diesis.Samples.Integers.Dense(int k)` -/
 def Compiled.Diesis.Samples.Integers.Dense (k : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
@@ -1185,13 +1191,11 @@ def Compiled.Diesis.Samples.Corners.LeastBy (a : BitVec 32) : Dotnet.Outcome (Bi
 
 /-- `int Diesis.Samples.Corners.LeastByMinusOne()` -/
 def Compiled.Diesis.Samples.Corners.LeastByMinusOne : Dotnet.Outcome (BitVec 32) :=
-  if (2147483648#32).sdivOverflow 4294967295#32 then .throws .overflow
-  else .value ((2147483648#32).sdiv 4294967295#32)
+  .throws .overflow
 
 /-- `int Diesis.Samples.Corners.LeastRestByMinusOne()` -/
 def Compiled.Diesis.Samples.Corners.LeastRestByMinusOne : Dotnet.Outcome (BitVec 32) :=
-  if (2147483648#32).sdivOverflow 4294967295#32 then .throws .overflow
-  else .value ((2147483648#32).srem 4294967295#32)
+  .throws .overflow
 
 /-- `int Diesis.Samples.Corners.ShiftTooFar(int x)` -/
 def Compiled.Diesis.Samples.Corners.ShiftTooFar (x : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
@@ -7523,27 +7527,17 @@ def Compiled.Diesis.Samples.Arrays.Make (size : BitVec 32) (x : BitVec 8) : Dotn
   else
     let v2 : Array (BitVec 8) := Array.replicate v1.toNat 0#8
     if (2#32).slt v1 then
-      if (2#32).toNat < v2.size then .value (v2.setIfInBounds (2#32).toNat x)
+      if (2#32).ult v1 then .value (v2.setIfInBounds (2#32).toNat x)
       else .throws .indexOutOfRange
     else .value v2
 
 /-- `int[] Diesis.Samples.Arrays.Two(int x, int y)` -/
 def Compiled.Diesis.Samples.Arrays.Two (x y : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then .value ((v1.setIfInBounds (0#32).toNat x).setIfInBounds (1#32).toNat y)
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat x).setIfInBounds (1#32).toNat y)
 
 /-- `bool[] Diesis.Samples.Arrays.Flags(bool x)` -/
 def Compiled.Diesis.Samples.Arrays.Flags (x : Bool) : Dotnet.Outcome (Array Bool) :=
-  let v1 : Array Bool := Array.replicate (3#32).toNat false
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      if (2#32).toNat < v1.size then .value (((v1.setIfInBounds (0#32).toNat x).setIfInBounds (1#32).toNat (!x)).setIfInBounds (2#32).toNat x)
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value ((((Array.replicate (3#32).toNat false).setIfInBounds (0#32).toNat x).setIfInBounds (1#32).toNat (!x)).setIfInBounds (2#32).toNat x)
 
 /-- `int Diesis.Samples.Arrays.OfMade(int x)` -/
 def Compiled.Diesis.Samples.Arrays.OfMade (x : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
@@ -7556,14 +7550,11 @@ def Compiled.Diesis.Samples.Arrays.OfMade (x : BitVec 32) : Dotnet.Outcome (BitV
 /-- `int Diesis.Samples.Arrays.TwoOfThem(int x)` -/
 def Compiled.Diesis.Samples.Arrays.TwoOfThem (x : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then .value ((v1.setIfInBounds (0#32).toNat x).getD (0#32).toNat 0#32 - (v1.setIfInBounds (0#32).toNat 9#32).getD (0#32).toNat 0#32)
-  else .throws .indexOutOfRange
+  .value ((v1.setIfInBounds (0#32).toNat x).getD (0#32).toNat 0#32 - (v1.setIfInBounds (0#32).toNat 9#32).getD (0#32).toNat 0#32)
 
 /-- `int Diesis.Samples.Arrays.SameOne(int x)` -/
 def Compiled.Diesis.Samples.Arrays.SameOne (x : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then .value ((v1.setIfInBounds (0#32).toNat x).getD (0#32).toNat 0#32)
-  else .throws .indexOutOfRange
+  .value (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat x).getD (0#32).toNat 0#32)
 
 /-- `int Diesis.Samples.Arrays.WhenNull(int[] a)` -/
 def Compiled.Diesis.Samples.Arrays.WhenNull (a : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
@@ -7698,10 +7689,7 @@ def Compiled.Diesis.Samples.Basket.Clear (_self : Compiled.Diesis.Samples.Basket
 
 /-- `int Diesis.Samples.Basket.Old()` -/
 def Compiled.Diesis.Samples.Basket.Old (self : Compiled.Diesis.Samples.Basket) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Basket) :=
-  if (0#32).toNat < self._prices.size then
-    let v1 : Array (BitVec 32) := Array.replicate (3#32).toNat 0#32
-    if (1#32).toNat < v1.size then .value ((self._prices.setIfInBounds (0#32).toNat (self._prices.getD (0#32).toNat 0#32 + 1#32)).getD (0#32).toNat 0#32, { self with _prices := v1.setIfInBounds (1#32).toNat 7#32 })
-    else .throws .indexOutOfRange
+  if (0#32).toNat < self._prices.size then .value ((self._prices.setIfInBounds (0#32).toNat (self._prices.getD (0#32).toNat 0#32 + 1#32)).getD (0#32).toNat 0#32, { self with _prices := (Array.replicate (3#32).toNat 0#32).setIfInBounds (1#32).toNat 7#32 })
   else .throws .indexOutOfRange
 
 /-- One round of loop 1 in `int Diesis.Samples.Basket.Largest()` -/
@@ -9369,18 +9357,13 @@ def Compiled.Diesis.Samples.TopDrawer.Refill (self : Compiled.Diesis.Samples.Top
   if v1.slt 0#32 then .throws .overflow
   else
     let next1 (Row : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.TopDrawer) :=
-      let v2 : Array (BitVec 64) := Array.replicate (2#32).toNat 0#64
-      if (0#32).toNat < v2.size then
-        if (1#32).toNat < v2.size then
-          let v3 : Array (BitVec 64) := (v2.setIfInBounds (0#32).toNat (n.signExtend 64)).setIfInBounds (1#32).toNat ((BitVec.ofNat 32 Row.size).signExtend 64)
-          .value ((v3.getD (1#32).toNat 0#64).setWidth 32, { self with _marks := v3, Row := Row })
-        else .throws .indexOutOfRange
+      let v2 : Array (BitVec 64) := ((Array.replicate (2#32).toNat 0#64).setIfInBounds (0#32).toNat (n.signExtend 64)).setIfInBounds (1#32).toNat ((BitVec.ofNat 32 Row.size).signExtend 64)
+      .value ((v2.getD (1#32).toNat 0#64).setWidth 32, { self with _marks := v2, Row := Row })
+    let v3 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
+    if (2#32).slt v1 then
+      if (1#32).ult v1 then next1 (v3.setIfInBounds (1#32).toNat self.Width)
       else .throws .indexOutOfRange
-    let v4 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
-    if (2#32).slt (BitVec.ofNat 32 v4.size) then
-      if (1#32).toNat < v4.size then next1 (v4.setIfInBounds (1#32).toNat self.Width)
-      else .throws .indexOutOfRange
-    else next1 v4
+    else next1 v3
 
 /-- `int Diesis.Samples.TopDrawer.UsedAfterwards(int n)` -/
 def Compiled.Diesis.Samples.TopDrawer.UsedAfterwards (self : Compiled.Diesis.Samples.TopDrawer) (n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.TopDrawer) :=
@@ -9390,36 +9373,21 @@ def Compiled.Diesis.Samples.TopDrawer.UsedAfterwards (self : Compiled.Diesis.Sam
 
 /-- `int Diesis.Samples.TopDrawer.TheOldOne(int n)` -/
 def Compiled.Diesis.Samples.TopDrawer.TheOldOne (self : Compiled.Diesis.Samples.TopDrawer) (n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.TopDrawer) :=
-  let v1 : Array (BitVec 32) := Array.replicate (3#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      if (2#32).toNat < v1.size then
-        let next1 (a1 : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.TopDrawer) :=
-          let v2 : Array (BitVec 32) := ((v1.setIfInBounds (0#32).toNat n).setIfInBounds (1#32).toNat n).setIfInBounds (2#32).toNat n
-          .value (v2.getD (0#32).toNat 0#32 + BitVec.ofNat 32 a1.size, { self with Row := v2 })
-        if BitVec.ofNat 32 self.Row.size = 0#32 then next1 self.Row
-        else if (0#32).toNat < self.Row.size then next1 (self.Row.setIfInBounds (0#32).toNat (self.Row.getD (0#32).toNat 0#32 + 1#32))
-        else .throws .indexOutOfRange
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
+  let next1 (a1 : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.TopDrawer) :=
+    let v1 : Array (BitVec 32) := (((Array.replicate (3#32).toNat 0#32).setIfInBounds (0#32).toNat n).setIfInBounds (1#32).toNat n).setIfInBounds (2#32).toNat n
+    .value (v1.getD (0#32).toNat 0#32 + BitVec.ofNat 32 a1.size, { self with Row := v1 })
+  if BitVec.ofNat 32 self.Row.size = 0#32 then next1 self.Row
+  else if (0#32).toNat < self.Row.size then next1 (self.Row.setIfInBounds (0#32).toNat (self.Row.getD (0#32).toNat 0#32 + 1#32))
   else .throws .indexOutOfRange
 
 /-- `int Diesis.Samples.TopDrawer.Twice(int n)` -/
 def Compiled.Diesis.Samples.TopDrawer.Twice (self : Compiled.Diesis.Samples.TopDrawer) (_n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.TopDrawer) :=
-  if (0#32).toNat < (Array.replicate (2#32).toNat 0#32).size then
-    let v1 : Array (BitVec 32) := Array.replicate (3#32).toNat 0#32
-    if (0#32).toNat < v1.size then .value (v1.getD (0#32).toNat 0#32 + BitVec.ofNat 32 v1.size, { self with Row := v1 })
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  let v1 : Array (BitVec 32) := Array.replicate (3#32).toNat 0#32
+  .value (v1.getD (0#32).toNat 0#32 + 3#32, { self with Row := v1 })
 
 /-- One round of loop 1 in `void Diesis.Samples.TopDrawer.InARound(int n)` -/
 def Compiled.Diesis.Samples.TopDrawer.InARound.loop1 (n : BitVec 32) (_marks : Array (BitVec 64)) (Items : Array (BitVec 32)) (Width x1 : BitVec 32) (Row : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32)) Compiled.Diesis.Samples.TopDrawer) :=
-  if x1.slt (n &&& 3#32) then
-    let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-    if (0#32).toNat < v1.size then
-      if (1#32).toNat < v1.size then .value (.next (x1 + 1#32, (v1.setIfInBounds (0#32).toNat x1).setIfInBounds (1#32).toNat n))
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
+  if x1.slt (n &&& 3#32) then .value (.next (x1 + 1#32, ((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat x1).setIfInBounds (1#32).toNat n))
   else .value (.done { _marks := _marks, Row := Row, Items := Items, Width := Width })
 
 /-- `void Diesis.Samples.TopDrawer.InARound(int n)` -/
@@ -9429,11 +9397,12 @@ def Compiled.Diesis.Samples.TopDrawer.InARound (self : Compiled.Diesis.Samples.T
 
 /-- `void Diesis.Samples.TopDrawer.OneOrTheOther(int n)` -/
 def Compiled.Diesis.Samples.TopDrawer.OneOrTheOther (self : Compiled.Diesis.Samples.TopDrawer) (n : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.TopDrawer :=
-  if (0#32).slt n then
-    let v1 : Array (BitVec 32) := Array.replicate (1#32).toNat 0#32
-    if (0#32).toNat < v1.size then .value { self with Row := v1.setIfInBounds (0#32).toNat n }
-    else .throws .indexOutOfRange
-  else .value { self with Items := #[] }
+  let v1 : Bool := (0#32).slt n
+  .value { self with
+    Row := if v1 then (Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat n
+           else self.Row,
+    Items := if v1 then self.Items
+             else #[] }
 
 /-- `new Diesis.Samples.Drawer()` -/
 def Compiled.Diesis.Samples.Drawer.new : Dotnet.Outcome Compiled.Diesis.Samples.Drawer :=
@@ -9446,25 +9415,17 @@ def Compiled.Diesis.Samples.TopDrawer.new : Dotnet.Outcome Compiled.Diesis.Sampl
 
 /-- `void Diesis.Samples.Drawers.Fill(Diesis.Samples.Drawer drawer, int n)` -/
 def Compiled.Diesis.Samples.Drawers.Fill (drawer : Compiled.Diesis.Samples.Drawer) (n : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Drawer :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      .value { drawer with
-        Row := (v1.setIfInBounds (0#32).toNat n).setIfInBounds (1#32).toNat 1#32,
-        Width := BitVec.ofNat 32 v1.size }
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value { drawer with
+    Row := ((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat n).setIfInBounds (1#32).toNat 1#32,
+    Width := 2#32 }
 
 /-- `Diesis.Samples.Drawer Diesis.Samples.Drawers.Made(int n)` -/
 def Compiled.Diesis.Samples.Drawers.Made (n : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Drawer :=
   Compiled.Diesis.Samples.Drawer.new.bind fun (r1 : Compiled.Diesis.Samples.Drawer) =>
-    let v1 : Array (BitVec 32) := Array.replicate (1#32).toNat 0#32
-    if (0#32).toNat < v1.size then
-      .value { r1 with
-        Row := v1.setIfInBounds (0#32).toNat n,
-        Items := ((#[] : Array (BitVec 32)).push n).push n,
-        Width := n }
-    else .throws .indexOutOfRange
+    .value { r1 with
+      Row := (Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat n,
+      Items := ((#[] : Array (BitVec 32)).push n).push n,
+      Width := n }
 
 /-- Lambda 1 in `Diesis.Samples.Functions.Heights` -/
 def Compiled.Diesis.Samples.Functions.Heights_lambda1 (s : Compiled.Diesis.Samples.Spot) : Dotnet.Outcome (BitVec 32) :=
@@ -10186,9 +10147,7 @@ def Compiled.Diesis.Samples.TwoRows.new : Dotnet.Outcome Compiled.Diesis.Samples
 /-- `int[] Diesis.Samples.Apart.OfOneNewObject(int[] values)` -/
 def Compiled.Diesis.Samples.Apart.OfOneNewObject (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
   Compiled.Diesis.Samples.TwoRows.new.bind fun (_ : Compiled.Diesis.Samples.TwoRows) =>
-    let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-    if (0#32).toNat < v1.size then Compiled.Diesis.Samples.Helpers.Into (v1.setIfInBounds (0#32).toNat (BitVec.ofNat 32 values.size)) (Array.replicate (4#32).toNat 0#32)
-    else .throws .indexOutOfRange
+    Compiled.Diesis.Samples.Helpers.Into ((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat (BitVec.ofNat 32 values.size)) (Array.replicate (4#32).toNat 0#32)
 
 /-- One round of loop 1 in `void Diesis.Samples.Helpers.Lift(Diesis.Samples.Rack rack, int[] by)` -/
 def Compiled.Diesis.Samples.Helpers.Lift.loop1 («by» : Array (BitVec 32)) (x1 : BitVec 32) (Items : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32)) Compiled.Diesis.Samples.Rack) :=
@@ -10206,14 +10165,9 @@ def Compiled.Diesis.Samples.Helpers.Lift (rack : Compiled.Diesis.Samples.Rack) (
 
 /-- `int Diesis.Samples.Apart.WithANewArray(Diesis.Samples.Rack rack, int by)` -/
 def Compiled.Diesis.Samples.Apart.WithANewArray (rack : Compiled.Diesis.Samples.Rack) («by» : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Rack) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      let v2 : Array (BitVec 32) := (v1.setIfInBounds (0#32).toNat «by»).setIfInBounds (1#32).toNat («by» * 2#32)
-      (Compiled.Diesis.Samples.Helpers.Lift rack v2).bind fun (r1 : Compiled.Diesis.Samples.Rack) =>
-        .value (v2.getD (0#32).toNat 0#32, r1)
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  let v1 : Array (BitVec 32) := ((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat «by»).setIfInBounds (1#32).toNat («by» * 2#32)
+  (Compiled.Diesis.Samples.Helpers.Lift rack v1).bind fun (r1 : Compiled.Diesis.Samples.Rack) =>
+    .value (v1.getD (0#32).toNat 0#32, r1)
 
 /-- `int Diesis.Samples.Helpers.IntoIfGiven(int[] from, int[] into)` -/
 def Compiled.Diesis.Samples.Helpers.IntoIfGiven («from» into : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32 × Option (Array (BitVec 32))) :=
@@ -10523,18 +10477,14 @@ def Compiled.Diesis.Samples.Attempts.CallsWhatCannotFail (a b : BitVec 32) : Dot
 
 /-- `int Diesis.Samples.Attempts.NewArray(int a, int i)` -/
 def Compiled.Diesis.Samples.Attempts.NewArray (a i : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let next1 : Dotnet.Outcome (BitVec 32) := .value 4294967295#32
-  let v1 : Array (BitVec 32) := Array.replicate (4#32).toNat 0#32
-  if i.toNat < v1.size then
-    if (3#32).toNat < v1.size then .value ((v1.setIfInBounds i.toNat a).getD (3#32).toNat 0#32)
-    else next1
-  else next1
+  .value (if i.ult 4#32 then ((Array.replicate (4#32).toNat 0#32).setIfInBounds i.toNat a).getD (3#32).toNat 0#32
+          else 4294967295#32)
 
 /-- `int Diesis.Samples.Attempts.NegativeLength(int count)` -/
 def Compiled.Diesis.Samples.Attempts.NegativeLength (count : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   let v1 : BitVec 32 := count.srem 8#32
   .value (if v1.slt 0#32 then 4294967295#32
-          else BitVec.ofNat 32 (Array.replicate v1.toNat 0#32).size)
+          else v1)
 
 /-- `bool Diesis.Samples.Tank.TryFill(int amount)` -/
 def Compiled.Diesis.Samples.Tank.TryFill (self : Compiled.Diesis.Samples.Tank) (amount : BitVec 32) : Dotnet.Outcome (Bool × Compiled.Diesis.Samples.Tank) :=
@@ -11538,29 +11488,19 @@ def Compiled.Diesis.Samples.ArrayMethods.Clears (values : Array (BitVec 64)) : D
 
 /-- `int Diesis.Samples.ArrayMethods.CopiesAPart(int[] from, int start, int place, int count)` -/
 def Compiled.Diesis.Samples.ArrayMethods.CopiesAPart («from» : Array (BitVec 32)) (start place count : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate (5#32).toNat 0#32
-  if (1#32).toNat < v1.size then
-    if count.slt 0#32 || start.slt 0#32 then .throws .argumentOutOfRange
-    else if (BitVec.ofNat 32 «from».size).ult (start + count) then .throws .argument
-    else if place.slt 0#32 then .throws .argumentOutOfRange
-    else if (BitVec.ofNat 32 v1.size).ult (place + count) then .throws .argument
-    else
-      let v2 : Array (BitVec 32) := Dotnet.copy «from» start.toNat (v1.setIfInBounds (1#32).toNat 7#32) place.toNat count.toNat
-      if (0#32).toNat < v2.size then
-        if (1#32).toNat < v2.size then
-          if (4#32).toNat < v2.size then .value ((v2.getD (0#32).toNat 0#32 ^^^ v2.getD (1#32).toNat 0#32) ^^^ (v2.getD (4#32).toNat 0#32 <<< 3#32))
-          else .throws .indexOutOfRange
-        else .throws .indexOutOfRange
-      else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  if count.slt 0#32 || start.slt 0#32 then .throws .argumentOutOfRange
+  else if (BitVec.ofNat 32 «from».size).ult (start + count) then .throws .argument
+  else if place.slt 0#32 then .throws .argumentOutOfRange
+  else if (5#32).ult (place + count) then .throws .argument
+  else
+    let v1 : Array (BitVec 32) := Dotnet.copy «from» start.toNat ((Array.replicate (5#32).toNat 0#32).setIfInBounds (1#32).toNat 7#32) place.toNat count.toNat
+    .value ((v1.getD (0#32).toNat 0#32 ^^^ v1.getD (1#32).toNat 0#32) ^^^ (v1.getD (4#32).toNat 0#32 <<< 3#32))
 
 /-- `int[] Diesis.Samples.ArrayMethods.CopiesTheBeginning(int[] from, int count)` -/
 def Compiled.Diesis.Samples.ArrayMethods.CopiesTheBeginning («from» : Array (BitVec 32)) (count : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
   if count.slt 0#32 then .throws .argumentOutOfRange
-  else
-    let v1 : Array (BitVec 32) := Array.replicate (4#32).toNat 0#32
-    if (BitVec.ofNat 32 «from».size).ult count || (BitVec.ofNat 32 v1.size).ult count then .throws .argument
-    else .value (Dotnet.copy «from» (0#32).toNat v1 (0#32).toNat count.toNat)
+  else if (BitVec.ofNat 32 «from».size).ult count || (4#32).ult count then .throws .argument
+  else .value (Dotnet.copy «from» (0#32).toNat (Array.replicate (4#32).toNat 0#32) (0#32).toNat count.toNat)
 
 /-- `int[] Diesis.Samples.ArrayMethods.Window(int[] from, int start, int count)` -/
 def Compiled.Diesis.Samples.ArrayMethods.Window («from» : Array (BitVec 32)) (start count : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
@@ -11568,10 +11508,8 @@ def Compiled.Diesis.Samples.ArrayMethods.Window («from» : Array (BitVec 32)) (
   let v2 : Bool := v1.slt 0#32
   if v2 then .throws .overflow
   else if v2 || start.slt 0#32 then .throws .argumentOutOfRange
-  else
-    let v3 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
-    if (BitVec.ofNat 32 «from».size).ult (start + v1) || (BitVec.ofNat 32 v3.size).ult v1 then .throws .argument
-    else .value (Dotnet.copy «from» start.toNat v3 (0#32).toNat v1.toNat)
+  else if (BitVec.ofNat 32 «from».size).ult (start + v1) then .throws .argument
+  else .value (Dotnet.copy «from» start.toNat (Array.replicate v1.toNat 0#32) (0#32).toNat v1.toNat)
 
 /-- `void Diesis.Samples.ArrayMethods.MovesInside(int[] values, int start, int place, int count)` -/
 def Compiled.Diesis.Samples.ArrayMethods.MovesInside (values : Array (BitVec 32)) (start place count : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
@@ -11587,29 +11525,21 @@ def Compiled.Diesis.Samples.ArrayMethods.MovesInside (values : Array (BitVec 32)
 def Compiled.Diesis.Samples.ArrayMethods.CopiesTo (values : Array (BitVec 16)) (place : BitVec 32) : Dotnet.Outcome (Array (BitVec 16)) :=
   if place.slt 0#32 then .throws .argumentOutOfRange
   else
-    let v1 : Array (BitVec 16) := Array.replicate (6#32).toNat 0#16
-    let v2 : BitVec 32 := BitVec.ofNat 32 values.size
-    if (BitVec.ofNat 32 v1.size).ult (place + v2) then .throws .argument
-    else .value (Dotnet.copy values (0#32).toNat v1 place.toNat v2.toNat)
+    let v1 : BitVec 32 := BitVec.ofNat 32 values.size
+    if (6#32).ult (place + v1) then .throws .argument
+    else .value (Dotnet.copy values (0#32).toNat (Array.replicate (6#32).toNat 0#16) place.toNat v1.toNat)
 
 /-- `Diesis.Samples.Money[] Diesis.Samples.ArrayMethods.OfStructs(Diesis.Samples.Money[] values, int count)` -/
 def Compiled.Diesis.Samples.ArrayMethods.OfStructs (values : Array Compiled.Diesis.Samples.Money) (count : BitVec 32) : Dotnet.Outcome (Array Compiled.Diesis.Samples.Money) :=
   if count.slt 0#32 then .throws .argumentOutOfRange
-  else
-    let v1 : Array Compiled.Diesis.Samples.Money := Array.replicate (3#32).toNat { Amount := 0#32, Kind := 0#8, _uses := 0#8 }
-    if (BitVec.ofNat 32 values.size).ult count || (BitVec.ofNat 32 v1.size).ult (1#32 + count) then .throws .argument
-    else .value (Dotnet.copy values (0#32).toNat v1 (1#32).toNat count.toNat)
+  else if (BitVec.ofNat 32 values.size).ult count || (3#32).ult (1#32 + count) then .throws .argument
+  else .value (Dotnet.copy values (0#32).toNat (Array.replicate (3#32).toNat { Amount := 0#32, Kind := 0#8, _uses := 0#8 }) (1#32).toNat count.toNat)
 
 /-- `bool[] Diesis.Samples.ArrayMethods.FilledTwice(bool[] values, bool last)` -/
 def Compiled.Diesis.Samples.ArrayMethods.FilledTwice (values : Array Bool) (last : Bool) : Dotnet.Outcome (Array Bool × Array Bool) :=
   let v1 : Array Bool := Array.replicate values.size last
-  if BitVec.ofNat 32 v1.size = 0#32 then .value (#[], v1)
-  else
-    let v2 : Array Bool := Array.replicate (2#32).toNat false
-    if (0#32).toNat < v2.size then
-      if (1#32).toNat < v2.size then .value ((v2.setIfInBounds (0#32).toNat last).setIfInBounds (1#32).toNat (!last), v1)
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
+  .value (if BitVec.ofNat 32 v1.size = 0#32 then #[]
+          else ((Array.replicate (2#32).toNat false).setIfInBounds (0#32).toNat last).setIfInBounds (1#32).toNat (!last), v1)
 
 /-- `void Diesis.Samples.ArrayMethods.AddsAnArray(System.Collections.Generic.List<int> values, int[] more)` -/
 def Compiled.Diesis.Samples.ArrayMethods.AddsAnArray (values more : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
@@ -11880,10 +11810,7 @@ def Compiled.Diesis.Samples.SearchedArrays.TurnsAList (values : Array (BitVec 32
 def Compiled.Diesis.Samples.SearchedArrays.Turned (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
   let v1 : BitVec 32 := BitVec.ofNat 32 values.size
   if v1.slt 0#32 then .throws .overflow
-  else
-    let v2 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
-    if (BitVec.ofNat 32 v2.size).ult v1 then .throws .argument
-    else .value (Dotnet.copy values (0#32).toNat v2 (0#32).toNat v1.toNat).reverse
+  else .value (Dotnet.copy values (0#32).toNat (Array.replicate v1.toNat 0#32) (0#32).toNat v1.toNat).reverse
 
 /-- `void Diesis.Samples.SearchedArrays.Sorts(int[] values)` -/
 def Compiled.Diesis.Samples.SearchedArrays.Sorts (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
@@ -11905,14 +11832,11 @@ def Compiled.Diesis.Samples.SearchedArrays.MiddleOf (values : Array (BitVec 32))
   if v1 = 0#32 then .value 0#32
   else if v1.slt 0#32 then .throws .overflow
   else
-    let v2 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
-    if (BitVec.ofNat 32 v2.size).ult v1 then .throws .argument
-    else
-      let v3 : Array (BitVec 32) := Dotnet.copy values (0#32).toNat v2 (0#32).toNat v1.toNat
-      let v4 : Array (BitVec 32) := Dotnet.sortBy BitVec.sle v3 v3
-      let v5 : BitVec 32 := (BitVec.ofNat 32 v4.size).sdiv 2#32
-      if v5.toNat < v4.size then .value (v4.getD v5.toNat 0#32)
-      else .throws .indexOutOfRange
+    let v2 : Array (BitVec 32) := Dotnet.copy values (0#32).toNat (Array.replicate v1.toNat 0#32) (0#32).toNat v1.toNat
+    let v3 : Array (BitVec 32) := Dotnet.sortBy BitVec.sle v2 v2
+    let v4 : BitVec 32 := (BitVec.ofNat 32 v3.size).sdiv 2#32
+    if v4.toNat < v3.size then .value (v3.getD v4.toNat 0#32)
+    else .throws .indexOutOfRange
 
 /-- `void Diesis.Samples.SearchedArrays.SortsLetters(char[] values)` -/
 def Compiled.Diesis.Samples.SearchedArrays.SortsLetters (values : Array (BitVec 16)) : Dotnet.Outcome (Array (BitVec 16)) :=
@@ -12158,13 +12082,10 @@ def Compiled.Diesis.Samples.StaticFields.Passed (values : Array (BitVec 32)) (i 
 /-- `int[] Diesis.Samples.StaticFields.Copied(int count)` -/
 def Compiled.Diesis.Samples.StaticFields.Copied (count : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
   if count.slt 0#32 then .throws .argumentOutOfRange
+  else if (BitVec.ofNat 32 Compiled.Diesis.Samples.StaticFields.Days.size).ult count || (4#32).ult count then .throws .argument
   else
-    let v1 : Array (BitVec 32) := Array.replicate (4#32).toNat 0#32
-    if (BitVec.ofNat 32 Compiled.Diesis.Samples.StaticFields.Days.size).ult count || (BitVec.ofNat 32 v1.size).ult count then .throws .argument
-    else
-      let v2 : Array (BitVec 32) := Dotnet.copy Compiled.Diesis.Samples.StaticFields.Days (0#32).toNat v1 (0#32).toNat count.toNat
-      if (0#32).toNat < v2.size then .value (v2.setIfInBounds (0#32).toNat (v2.getD (0#32).toNat 0#32 + 1#32))
-      else .throws .indexOutOfRange
+    let v1 : Array (BitVec 32) := Dotnet.copy Compiled.Diesis.Samples.StaticFields.Days (0#32).toNat (Array.replicate (4#32).toNat 0#32) (0#32).toNat count.toNat
+    .value (v1.setIfInBounds (0#32).toNat (v1.getD (0#32).toNat 0#32 + 1#32))
 
 /-- `int Diesis.Samples.StaticFields.InVariable(int i, bool first)` -/
 def Compiled.Diesis.Samples.StaticFields.InVariable (i : BitVec 32) (first : Bool) : Dotnet.Outcome (BitVec 32) :=
@@ -12720,13 +12641,7 @@ def Compiled.Diesis.Samples.Doubles.Change (value : Dotnet.Double) : Dotnet.Outc
 
 /-- `double[] Diesis.Samples.Doubles.Few(double a)` -/
 def Compiled.Diesis.Samples.Doubles.Few (a : Dotnet.Double) : Dotnet.Outcome (Array Dotnet.Double) :=
-  let v1 : Array Dotnet.Double := Array.replicate (3#32).toNat (Dotnet.Double.mk 0#64 /- 0 -/)
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      if (2#32).toNat < v1.size then .value (((v1.setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat (Dotnet.Double.mk 4612811918334230528#64 /- 2.5 -/)).setIfInBounds (2#32).toNat (Dotnet.Double.add a a))
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value ((((Array.replicate (3#32).toNat (Dotnet.Double.mk 0#64 /- 0 -/)).setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat (Dotnet.Double.mk 4612811918334230528#64 /- 2.5 -/)).setIfInBounds (2#32).toNat (Dotnet.Double.add a a))
 
 /-- `System.Decimal Diesis.Samples.Decimals.Add(System.Decimal a, System.Decimal b)` -/
 def Compiled.Diesis.Samples.Decimals.Add (a b : Dotnet.Decimal) : Dotnet.Outcome Dotnet.Decimal :=
@@ -12967,13 +12882,10 @@ def Compiled.Diesis.Samples.SortedNumbers.Median (values : Array Dotnet.Double) 
   if v1 = 0#32 then .value (Dotnet.Double.mk 18444492273895866368#64 /- NaN -/)
   else if v1.slt 0#32 then .throws .overflow
   else
-    let v2 : Array Dotnet.Double := Array.replicate v1.toNat (Dotnet.Double.mk 0#64 /- 0 -/)
-    if (BitVec.ofNat 32 v2.size).ult v1 then .throws .argument
-    else
-      let v3 : Array Dotnet.Double := Dotnet.Double.sort (Dotnet.copy values (0#32).toNat v2 (0#32).toNat v1.toNat)
-      let v4 : BitVec 32 := (BitVec.ofNat 32 v3.size).sdiv 2#32
-      if v4.toNat < v3.size then .value (v3.getD v4.toNat (Dotnet.Double.mk 0#64 /- 0 -/))
-      else .throws .indexOutOfRange
+    let v2 : Array Dotnet.Double := Dotnet.Double.sort (Dotnet.copy values (0#32).toNat (Array.replicate v1.toNat (Dotnet.Double.mk 0#64 /- 0 -/)) (0#32).toNat v1.toNat)
+    let v3 : BitVec 32 := (BitVec.ofNat 32 v2.size).sdiv 2#32
+    if v3.toNat < v2.size then .value (v2.getD v3.toNat (Dotnet.Double.mk 0#64 /- 0 -/))
+    else .throws .indexOutOfRange
 
 /-- `void Diesis.Samples.SortedNumbers.InPlace(double[] values)` -/
 def Compiled.Diesis.Samples.SortedNumbers.InPlace (values : Array Dotnet.Double) : Dotnet.Outcome (Array Dotnet.Double) :=
@@ -13476,13 +13388,7 @@ def Compiled.Diesis.Samples.Floats.Change (value : Dotnet.Single) : Dotnet.Outco
 
 /-- `float[] Diesis.Samples.Floats.Few(float a)` -/
 def Compiled.Diesis.Samples.Floats.Few (a : Dotnet.Single) : Dotnet.Outcome (Array Dotnet.Single) :=
-  let v1 : Array Dotnet.Single := Array.replicate (3#32).toNat (Dotnet.Single.mk 0#32 /- 0 -/)
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      if (2#32).toNat < v1.size then .value (((v1.setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat (Dotnet.Single.mk 1075838976#32 /- 2.5 -/)).setIfInBounds (2#32).toNat (Dotnet.Single.add a a))
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value ((((Array.replicate (3#32).toNat (Dotnet.Single.mk 0#32 /- 0 -/)).setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat (Dotnet.Single.mk 1075838976#32 /- 2.5 -/)).setIfInBounds (2#32).toNat (Dotnet.Single.add a a))
 
 /-- `float Diesis.Samples.Floats.Median(float[] values)` -/
 def Compiled.Diesis.Samples.Floats.Median (values : Array Dotnet.Single) : Dotnet.Outcome Dotnet.Single :=
@@ -13490,13 +13396,10 @@ def Compiled.Diesis.Samples.Floats.Median (values : Array Dotnet.Single) : Dotne
   if v1 = 0#32 then .value (Dotnet.Single.mk 4290772992#32 /- NaN -/)
   else if v1.slt 0#32 then .throws .overflow
   else
-    let v2 : Array Dotnet.Single := Array.replicate v1.toNat (Dotnet.Single.mk 0#32 /- 0 -/)
-    if (BitVec.ofNat 32 v2.size).ult v1 then .throws .argument
-    else
-      let v3 : Array Dotnet.Single := Dotnet.Single.sort (Dotnet.copy values (0#32).toNat v2 (0#32).toNat v1.toNat)
-      let v4 : BitVec 32 := (BitVec.ofNat 32 v3.size).sdiv 2#32
-      if v4.toNat < v3.size then .value (v3.getD v4.toNat (Dotnet.Single.mk 0#32 /- 0 -/))
-      else .throws .indexOutOfRange
+    let v2 : Array Dotnet.Single := Dotnet.Single.sort (Dotnet.copy values (0#32).toNat (Array.replicate v1.toNat (Dotnet.Single.mk 0#32 /- 0 -/)) (0#32).toNat v1.toNat)
+    let v3 : BitVec 32 := (BitVec.ofNat 32 v2.size).sdiv 2#32
+    if v3.toNat < v2.size then .value (v2.getD v3.toNat (Dotnet.Single.mk 0#32 /- 0 -/))
+    else .throws .indexOutOfRange
 
 /-- `float Diesis.Samples.Floats.SmallestOf(System.Collections.Generic.List<float> values, float other)` -/
 def Compiled.Diesis.Samples.Floats.SmallestOf (values : Array Dotnet.Single) (other : Dotnet.Single) : Dotnet.Outcome (Dotnet.Single × Array Dotnet.Single) :=
@@ -14036,15 +13939,12 @@ def Compiled.Diesis.Samples.Spans.SumOfRange (values : Array (BitVec 32)) : Dotn
 def Compiled.Diesis.Samples.Spans.SumOfMiddle (values : Array (BitVec 32)) (start length : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   let v1 : BitVec 32 := BitVec.ofNat 32 values.size
   if v1.ult start || (v1 - start).ult length then .throws .argumentOutOfRange
-  else
-    let v2 : Array (BitVec 32) := Dotnet.copy values start.toNat (Array.replicate length.toNat 0#32) (0#32).toNat length.toNat
-    let v3 : BitVec 32 := BitVec.ofNat 32 v2.size
-    if (1#32).slt v3 then
-      if v3.ult 1#32 then .throws .argumentOutOfRange
-      else
-        let v4 : BitVec 32 := v3 - 1#32
-        Compiled.Diesis.Samples.Spans.Sum (Dotnet.copy v2 (1#32).toNat (Array.replicate v4.toNat 0#32) (0#32).toNat v4.toNat)
-    else .value 4294967295#32
+  else if (1#32).slt length then
+    if length.ult 1#32 then .throws .argumentOutOfRange
+    else
+      let v2 : BitVec 32 := length - 1#32
+      Compiled.Diesis.Samples.Spans.Sum (Dotnet.copy (Dotnet.copy values start.toNat (Array.replicate length.toNat 0#32) (0#32).toNat length.toNat) (1#32).toNat (Array.replicate v2.toNat 0#32) (0#32).toNat v2.toNat)
+  else .value 4294967295#32
 
 /-- `int Diesis.Samples.Spans.SumOfNew(int[] values, int start, int length)` -/
 def Compiled.Diesis.Samples.Spans.SumOfNew (values : Array (BitVec 32)) (start length : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
@@ -14087,8 +13987,7 @@ def Compiled.Diesis.Samples.Spans.PartOfTexts (texts : Array Dotnet.Text) (start
   if v1.ult start then .throws .argumentOutOfRange
   else
     let v2 : BitVec 32 := v1 - start
-    let v3 : Array Dotnet.Text := Dotnet.copy texts start.toNat (Array.replicate v2.toNat Dotnet.Text.null) (0#32).toNat v2.toNat
-    if index.toNat < v3.size then .value (v3.getD index.toNat Dotnet.Text.null)
+    if index.ult v2 then .value ((Dotnet.copy texts start.toNat (Array.replicate v2.toNat Dotnet.Text.null) (0#32).toNat v2.toNat).getD index.toNat Dotnet.Text.null)
     else .throws .indexOutOfRange
 
 /-- `string[] Diesis.Samples.Spans.ClearedTexts(string[] texts)` -/
@@ -14223,57 +14122,36 @@ def Compiled.Diesis.Samples.Spans.Clear (values : Array (BitVec 32)) : Dotnet.Ou
 
 /-- `int Diesis.Samples.Spans.OnTheStack(int i)` -/
 def Compiled.Diesis.Samples.Spans.OnTheStack (i : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate (4#32).toNat 0#32
-  if (1#32).toNat < v1.size then
-    if i.toNat < v1.size then .value ((v1.setIfInBounds (1#32).toNat 2#32).getD i.toNat 0#32)
-    else .throws .indexOutOfRange
+  if i.ult 4#32 then .value (((Array.replicate (4#32).toNat 0#32).setIfInBounds (1#32).toNat 2#32).getD i.toNat 0#32)
   else .throws .indexOutOfRange
 
 /-- `int Diesis.Samples.Spans.BytesOnTheStack(byte value, int at, int i)` -/
 def Compiled.Diesis.Samples.Spans.BytesOnTheStack (value : BitVec 8) («at» i : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 8) := Array.replicate (5#32).toNat 0#8
-  if «at».toNat < v1.size then
-    if i.toNat < v1.size then .value ((((v1.setIfInBounds «at».toNat value).getD i.toNat 0#8).setWidth 32 * 10#32) + BitVec.ofNat 32 v1.size)
+  if «at».ult 5#32 then
+    if i.ult 5#32 then .value (((((Array.replicate (5#32).toNat 0#8).setIfInBounds «at».toNat value).getD i.toNat 0#8).setWidth 32 * 10#32) + 5#32)
     else .throws .indexOutOfRange
   else .throws .indexOutOfRange
 
 /-- `long Diesis.Samples.Spans.ZerosOnTheStack(long value)` -/
 def Compiled.Diesis.Samples.Spans.ZerosOnTheStack (value : BitVec 64) : Dotnet.Outcome (BitVec 64) :=
   let v1 : Array (BitVec 64) := Array.replicate (3#32).toNat 0#64
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      if (2#32).toNat < v1.size then .value ((((v1.getD (0#32).toNat 0#64 + v1.getD (1#32).toNat 0#64) + v1.getD (2#32).toNat 0#64) * 7#64) + (v1.setIfInBounds (2#32).toNat value).getD (2#32).toNat 0#64)
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value ((((v1.getD (0#32).toNat 0#64 + v1.getD (1#32).toNat 0#64) + v1.getD (2#32).toNat 0#64) * 7#64) + (v1.setIfInBounds (2#32).toNat value).getD (2#32).toNat 0#64)
 
 /-- `int Diesis.Samples.Spans.SumOnTheStack(int a, int b)` -/
 def Compiled.Diesis.Samples.Spans.SumOnTheStack (a b : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      (Compiled.Diesis.Samples.Spans.AddTo ((v1.setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat b) 1#32).bind fun (r1 : Array (BitVec 32)) =>
-        Compiled.Diesis.Samples.Spans.Sum r1
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  (Compiled.Diesis.Samples.Spans.AddTo (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat b) 1#32).bind fun (r1 : Array (BitVec 32)) =>
+    Compiled.Diesis.Samples.Spans.Sum r1
 
 /-- `int Diesis.Samples.Spans.TwoOnTheStack(int a)` -/
 def Compiled.Diesis.Samples.Spans.TwoOnTheStack (a : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      let v2 : Array (BitVec 32) := v1.setIfInBounds (0#32).toNat a
-      let v3 : Array (BitVec 32) := v1.setIfInBounds (1#32).toNat (v2.getD (1#32).toNat 0#32 + 1#32)
-      .value (((v2.getD (0#32).toNat 0#32 * 3#32) + (v3.getD (0#32).toNat 0#32 * 5#32)) + v3.getD (1#32).toNat 0#32)
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  let v2 : Array (BitVec 32) := v1.setIfInBounds (0#32).toNat a
+  let v3 : Array (BitVec 32) := v1.setIfInBounds (1#32).toNat (v2.getD (1#32).toNat 0#32 + 1#32)
+  .value (((v2.getD (0#32).toNat 0#32 * 3#32) + (v3.getD (0#32).toNat 0#32 * 5#32)) + v3.getD (1#32).toNat 0#32)
 
 /-- `bool Diesis.Samples.Spans.QuestionsOnTheStack(int i)` -/
 def Compiled.Diesis.Samples.Spans.QuestionsOnTheStack (i : BitVec 32) : Dotnet.Outcome Bool :=
-  let v1 : Array Bool := Array.replicate (3#32).toNat false
-  if (1#32).toNat < v1.size then
-    if i.toNat < v1.size then .value ((v1.setIfInBounds (1#32).toNat true).getD i.toNat false)
-    else .throws .indexOutOfRange
+  if i.ult 3#32 then .value (((Array.replicate (3#32).toNat false).setIfInBounds (1#32).toNat true).getD i.toNat false)
   else .throws .indexOutOfRange
 
 /-- One round of loop 1 in `int Diesis.Samples.Spans.Digits(uint number)` -/
@@ -14303,6 +14181,877 @@ def Compiled.Diesis.Samples.Spans.Swap (values : Array (BitVec 64)) : Dotnet.Out
       .value (v1.getD (0#32).toNat 0#64, v1)
     else .throws .indexOutOfRange
   else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.Written(int[] values)` -/
+def Compiled.Diesis.Samples.Parts.Written (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 values.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else if (0#32).ult (v1 - 1#32) then
+    if (1#32).toNat < values.size then
+      let v2 : Array (BitVec 32) := values.setIfInBounds (1#32).toNat 7#32
+      .value (v2.getD (1#32).toNat 0#32, v2)
+    else .throws .indexOutOfRange
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.WrittenBehindIt(int[] values)` -/
+def Compiled.Diesis.Samples.Parts.WrittenBehindIt (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 values.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else if (1#32).toNat < values.size then
+    if (0#32).ult (v1 - 1#32) then
+      let v2 : Array (BitVec 32) := values.setIfInBounds (1#32).toNat 7#32
+      .value (v2.getD (1#32).toNat 0#32, v2)
+    else .throws .indexOutOfRange
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.WrittenInACall(int[] values)` -/
+def Compiled.Diesis.Samples.Parts.WrittenInACall (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 values.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else
+    (Compiled.Diesis.Samples.Spans.AddToArray values 1#32).bind fun (r1 : Array (BitVec 32)) =>
+      if (0#32).ult (v1 - 1#32) then .value (r1.getD (1#32).toNat 0#32, r1)
+      else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.OfAPart(int[] a, int i, int j)` -/
+def Compiled.Diesis.Samples.Parts.OfAPart (a : Array (BitVec 32)) (i j : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult i then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - i
+    if v2.ult j then .throws .argumentOutOfRange
+    else
+      let v3 : BitVec 32 := v2 - j
+      if (0#32).ult v3 then
+        let v4 : BitVec 32 := v2 - 1#32
+        if v4.ult v2 then
+          let v5 : BitVec 32 := i + j
+          if v5.toNat < a.size then
+            let v6 : BitVec 32 := v3 - 1#32
+            if v6.ult v3 then
+              let v7 : Array (BitVec 32) := (a.setIfInBounds v5.toNat 5#32).setIfInBounds (i + v4).toNat 6#32
+              .value (v7.getD v5.toNat 0#32 + v7.getD (v5 + v6).toNat 0#32, v7)
+            else .throws .indexOutOfRange
+          else .throws .indexOutOfRange
+        else .throws .indexOutOfRange
+      else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.CopiedBefore(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.CopiedBefore (a : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else if (1#32).toNat < a.size then
+    let v2 : BitVec 32 := v1 - 1#32
+    if (0#32).ult v2 then
+      let v3 : Array (BitVec 32) := a.setIfInBounds (1#32).toNat (a.getD (1#32).toNat 0#32 + 1#32)
+      .value (((Dotnet.copy a (1#32).toNat (Array.replicate v2.toNat 0#32) (0#32).toNat v2.toNat).getD (0#32).toNat 0#32 - v3.getD (1#32).toNat 0#32) + v2, v3)
+    else .throws .indexOutOfRange
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.OneOfTwo(int[] a, bool first)` -/
+def Compiled.Diesis.Samples.Parts.OneOfTwo (a : Array (BitVec 32)) (first : Bool) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  let v2 : Bool := decide ((1#32).toNat < a.size)
+  let v3 : Bool := decide ((2#32).toNat < a.size)
+  if first then
+    if v1.ult 1#32 then .throws .argumentOutOfRange
+    else if (0#32).ult (v1 - 1#32) then
+      if v2 then
+        if v3 then
+          let v4 : Array (BitVec 32) := a.setIfInBounds (1#32).toNat 5#32
+          .value (v4.getD (1#32).toNat 0#32 + v4.getD (2#32).toNat 0#32, v4)
+        else .throws .indexOutOfRange
+      else .throws .indexOutOfRange
+    else .throws .indexOutOfRange
+  else if v1.ult 2#32 then .throws .argumentOutOfRange
+  else if (0#32).ult (v1 - 2#32) then
+    if v2 then
+      if v3 then
+        let v5 : Array (BitVec 32) := a.setIfInBounds (2#32).toNat 5#32
+        .value (v5.getD (1#32).toNat 0#32 + v5.getD (2#32).toNat 0#32, v5)
+      else .throws .indexOutOfRange
+    else .throws .indexOutOfRange
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.OfAMemory(byte[] a, int i)` -/
+def Compiled.Diesis.Samples.Parts.OfAMemory (a : Array (BitVec 8)) (i : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (BitVec 8)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult i then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - i
+    if (0#32).ult v2 then
+      if v2.ult 1#32 then .throws .argumentOutOfRange
+      else if (0#32).ult (v2 - 1#32) then
+        if i.toNat < a.size then
+          let v3 : BitVec 32 := i + 1#32
+          if v3.toNat < a.size then
+            let v4 : Array (BitVec 8) := (a.setIfInBounds i.toNat 3#8).setIfInBounds v3.toNat 4#8
+            .value ((v4.getD i.toNat 0#8).setWidth 32 + (v4.getD v3.toNat 0#8).setWidth 32, v4)
+          else .throws .indexOutOfRange
+        else .throws .indexOutOfRange
+      else .throws .indexOutOfRange
+    else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.OnTheStack(int n)` -/
+def Compiled.Diesis.Samples.Parts.OnTheStack (n : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  if (8#32 - 4#32).ult 4#32 then .throws .argumentOutOfRange
+  else
+    let v1 : Array (BitVec 8) := ((((Array.replicate (8#32).toNat 0#8).setIfInBounds (4#32).toNat (n.setWidth 8)).setIfInBounds (5#32).toNat ((n >>> 8#32).setWidth 8)).setIfInBounds (6#32).toNat ((n >>> 16#32).setWidth 8)).setIfInBounds (7#32).toNat ((n >>> 24#32).setWidth 8)
+    .value ((v1.getD (4#32).toNat 0#8).setWidth 32 + (v1.getD (7#32).toNat 0#8).setWidth 32)
+
+/-- `int Diesis.Samples.Parts.OfAField(Diesis.Samples.Spool spool, int n)` -/
+def Compiled.Diesis.Samples.Parts.OfAField (spool : Compiled.Diesis.Samples.Spool) (n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Spool) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 spool.Items.size
+  if v1.ult spool.Head then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - spool.Head
+    if (0#32).ult v2 then
+      let v3 : BitVec 32 := spool.Head + 1#32
+      let v4 : BitVec 32 := v3 - 1#32
+      if v4.toNat < spool.Items.size then
+        let v5 : Array (BitVec 32) := spool.Items.setIfInBounds spool.Head.toNat n
+        .value (v5.getD v4.toNat 0#32 + v2, { Items := v5, Head := v3 })
+      else .throws .indexOutOfRange
+    else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.OfAFieldThatGetsAnother(Diesis.Samples.Spool spool)` -/
+def Compiled.Diesis.Samples.Parts.OfAFieldThatGetsAnother (spool : Compiled.Diesis.Samples.Spool) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Spool) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 spool.Items.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else if (0#32).ult (v1 - 1#32) then
+    let v2 : Array (BitVec 32) := Array.replicate (4#32).toNat 0#32
+    .value (v2.getD (1#32).toNat 0#32 + (spool.Items.setIfInBounds (1#32).toNat 9#32).getD (1#32).toNat 0#32, { spool with Items := v2 })
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.ThroughAReference(int[] a, int i)` -/
+def Compiled.Diesis.Samples.Parts.ThroughAReference (a : Array (BitVec 32)) (i : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - 1#32
+    if i.ult v2 then
+      if v2.ult 1#32 then .throws .argumentOutOfRange
+      else
+        let v3 : BitVec 32 := v2 - 1#32
+        let v4 : Array (BitVec 32) := a.setIfInBounds (1#32 + i).toNat 5#32
+        if (0#32).slt v3 then
+          if (0#32).ult v3 then .value (v4.getD (2#32).toNat 0#32, v4)
+          else .throws .indexOutOfRange
+        else if (1#32).toNat < a.size then .value (v4.getD (1#32).toNat 0#32, v4)
+        else .throws .indexOutOfRange
+    else .throws .indexOutOfRange
+
+/-- `void Diesis.Samples.Parts.Cleared(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.Cleared (a : Array (BitVec 32)) (i n : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult i || (v1 - i).ult n then .throws .argumentOutOfRange
+  else .value (Dotnet.copy (Array.replicate (Dotnet.copy a i.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat).size 0#32) (0#32).toNat a i.toNat n.toNat)
+
+/-- `void Diesis.Samples.Parts.Filled(int[] a, int i, int n, int value)` -/
+def Compiled.Diesis.Samples.Parts.Filled (a : Array (BitVec 32)) (i n value : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult i || (v1 - i).ult n then .throws .argumentOutOfRange
+  else .value (Dotnet.copy (Array.replicate (Dotnet.copy a i.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat).size value) (0#32).toNat a i.toNat n.toNat)
+
+/-- `void Diesis.Samples.Parts.Turned(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.Turned (a : Array (BitVec 32)) (i n : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult i || (v1 - i).ult n then .throws .argumentOutOfRange
+  else .value (Dotnet.copy (Dotnet.copy a i.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat).reverse (0#32).toNat a i.toNat n.toNat)
+
+/-- `void Diesis.Samples.Parts.TurnedBehindTheFirst(System.Span<int> values)` -/
+def Compiled.Diesis.Samples.Parts.TurnedBehindTheFirst (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 values.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - 1#32
+    .value (Dotnet.copy (Dotnet.copy values (1#32).toNat (Array.replicate v2.toNat 0#32) (0#32).toNat v2.toNat).reverse (0#32).toNat values (1#32).toNat v2.toNat)
+
+/-- `void Diesis.Samples.Parts.TurnedArray(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.TurnedArray (a : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  Compiled.Diesis.Samples.Parts.TurnedBehindTheFirst a
+
+/-- `void Diesis.Samples.Parts.Sorted(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.Sorted (a : Array (BitVec 32)) (i n : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult i || (v1 - i).ult n then .throws .argumentOutOfRange
+  else
+    let v2 : Array (BitVec 32) := Dotnet.copy a i.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat
+    .value (Dotnet.copy (Dotnet.sortBy BitVec.sle v2 v2) (0#32).toNat a i.toNat n.toNat)
+
+/-- `void Diesis.Samples.Parts.Shifted(int[] a, int i, int j, int n)` -/
+def Compiled.Diesis.Samples.Parts.Shifted (a : Array (BitVec 32)) (i j n : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult i || (v1 - i).ult n then .throws .argumentOutOfRange
+  else if v1.ult j then .throws .argumentOutOfRange
+  else if (v1 - j).ult n then .throws .argument
+  else .value (Dotnet.copy (Dotnet.copy a i.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat) (0#32).toNat a j.toNat n.toNat)
+
+/-- `bool Diesis.Samples.Parts.ShiftedIfThereIsRoom(int[] a, int i, int j)` -/
+def Compiled.Diesis.Samples.Parts.ShiftedIfThereIsRoom (a : Array (BitVec 32)) (i j : BitVec 32) : Dotnet.Outcome (Bool × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - 1#32
+    if v2.ult i then .throws .argumentOutOfRange
+    else if v2.ult j then .throws .argumentOutOfRange
+    else
+      let v3 : BitVec 32 := v2 - i
+      let v4 : Bool := (v2 - j).ult v3
+      .value (!v4, if v4 then a
+                   else Dotnet.copy (Dotnet.copy a (1#32 + i).toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v3.toNat) (0#32).toNat a (1#32 + j).toNat v3.toNat)
+
+/-- `void Diesis.Samples.Parts.Rotated(int[] a, int k)` -/
+def Compiled.Diesis.Samples.Parts.Rotated (a : Array (BitVec 32)) (k : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult k then .value a
+  else if v1.ult 0#32 || (v1 - 0#32).ult k then .throws .argumentOutOfRange
+  else
+    let v2 : Array (BitVec 32) := Dotnet.copy (Dotnet.copy a (0#32).toNat (Array.replicate k.toNat 0#32) (0#32).toNat k.toNat).reverse (0#32).toNat a (0#32).toNat k.toNat
+    let v3 : BitVec 32 := v1 - k
+    .value (Dotnet.copy (Dotnet.copy v2 k.toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v3.toNat).reverse (0#32).toNat v2 k.toNat v3.toNat).reverse
+
+/-- `void Diesis.Samples.Parts.Without(int[] a, int at)` -/
+def Compiled.Diesis.Samples.Parts.Without (a : Array (BitVec 32)) («at» : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := «at» + 1#32
+  let v2 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v2.ult v1 then .throws .argumentOutOfRange
+  else if v2.ult «at» then .throws .argumentOutOfRange
+  else
+    let v3 : BitVec 32 := v2 - v1
+    if (v2 - «at»).ult v3 then .throws .argument
+    else
+      let v4 : BitVec 32 := v2 - 1#32
+      if v4.toNat < a.size then .value ((Dotnet.copy (Dotnet.copy a v1.toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v3.toNat) (0#32).toNat a «at».toNat v3.toNat).setIfInBounds v4.toNat 0#32)
+      else .throws .indexOutOfRange
+
+/-- `void System.MemoryExtensions.CopyTo(byte[] source, System.Span<byte> destination)` -/
+def Compiled.System.MemoryExtensions.CopyTo___0Array_System_Span___0__of_byte (source : Option (Array (BitVec 8))) (destination : Array (BitVec 8)) : Dotnet.Outcome (Array (BitVec 8)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 destination.size
+  if source.isNone then
+    if v1.ult 0#32 then .throws .argument
+    else .value (Dotnet.copy #[] (0#32).toNat destination (0#32).toNat (0#32).toNat)
+  else
+    let v2 : Array (BitVec 8) := source.getD #[]
+    let v3 : BitVec 32 := BitVec.ofNat 32 v2.size
+    if v1.ult v3 then .throws .argument
+    else .value (Dotnet.copy v2 (0#32).toNat destination (0#32).toNat v3.toNat)
+
+/-- `byte[] Diesis.Samples.Parts.Joined(byte[] a, byte[] b)` -/
+def Compiled.Diesis.Samples.Parts.Joined (a b : Array (BitVec 8)) : Dotnet.Outcome (Array (BitVec 8)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  let v2 : BitVec 32 := v1 + BitVec.ofNat 32 b.size
+  if v2.slt 0#32 then .throws .overflow
+  else
+    (Compiled.System.MemoryExtensions.CopyTo___0Array_System_Span___0__of_byte (Option.some a) (Array.replicate v2.toNat 0#8)).bind fun (r1 : Array (BitVec 8)) =>
+      let v3 : BitVec 32 := BitVec.ofNat 32 r1.size
+      if v3.ult v1 then .throws .argumentOutOfRange
+      else
+        let v4 : BitVec 32 := v3 - v1
+        (Compiled.System.MemoryExtensions.CopyTo___0Array_System_Span___0__of_byte (Option.some b) (Dotnet.copy r1 v1.toNat (Array.replicate v4.toNat 0#8) (0#32).toNat v4.toNat)).bind fun (r2 : Array (BitVec 8)) =>
+          .value (Dotnet.copy r2 (0#32).toNat r1 v1.toNat v4.toNat)
+
+/-- `void Diesis.Samples.Parts.Numbers(byte[] into, uint a, uint b)` -/
+def Compiled.Diesis.Samples.Parts.Numbers (into : Array (BitVec 8)) (a b : BitVec 32) : Dotnet.Outcome (Array (BitVec 8)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 into.size
+  if v1.ult 4#32 then .throws .argumentOutOfRange
+  else if (v1 - 4#32).ult 4#32 then .throws .argumentOutOfRange
+  else .value ((((((((into.setIfInBounds (0#32).toNat ((a >>> 24#32).setWidth 8)).setIfInBounds (1#32).toNat ((a >>> 16#32).setWidth 8)).setIfInBounds (2#32).toNat ((a >>> 8#32).setWidth 8)).setIfInBounds (3#32).toNat (a.setWidth 8)).setIfInBounds (4#32).toNat ((b >>> 24#32).setWidth 8)).setIfInBounds (5#32).toNat ((b >>> 16#32).setWidth 8)).setIfInBounds (6#32).toNat ((b >>> 8#32).setWidth 8)).setIfInBounds (7#32).toNat (b.setWidth 8))
+
+/-- `uint Diesis.Samples.Parts.NumberThere(byte[] into, int at, uint n)` -/
+def Compiled.Diesis.Samples.Parts.NumberThere (into : Array (BitVec 8)) («at» n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (BitVec 8)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 into.size
+  if v1.ult «at» then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - «at»
+    if v2.ult 4#32 then .throws .argumentOutOfRange
+    else
+      let v3 : Array (BitVec 8) := (((into.setIfInBounds «at».toNat ((n >>> 24#32).setWidth 8)).setIfInBounds («at» + 1#32).toNat ((n >>> 16#32).setWidth 8)).setIfInBounds («at» + 2#32).toNat ((n >>> 8#32).setWidth 8)).setIfInBounds («at» + 3#32).toNat (n.setWidth 8)
+      let v4 : Array (BitVec 8) := Dotnet.copy v3 «at».toNat (Array.replicate v2.toNat 0#8) (0#32).toNat v2.toNat
+      .value (((((v4.getD (0#32).toNat 0#8).setWidth 32 <<< 24#32) ||| ((v4.getD (1#32).toNat 0#8).setWidth 32 <<< 16#32)) ||| ((v4.getD (2#32).toNat 0#8).setWidth 32 <<< 8#32)) ||| (v4.getD (3#32).toNat 0#8).setWidth 32, v3)
+
+/-- One round of loop 1 in `void Diesis.Samples.PartsGiven.Added(System.Span<int> to, System.ReadOnlySpan<int> from)` -/
+def Compiled.Diesis.Samples.PartsGiven.Added.loop1 («from» : Array (BitVec 32)) (x1 : BitVec 32) (to : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32)) (Array (BitVec 32))) :=
+  if x1.slt (BitVec.ofNat 32 to.size) && x1.slt (BitVec.ofNat 32 «from».size) then
+    if x1.toNat < to.size then
+      if x1.toNat < «from».size then .value (.next (x1 + 1#32, to.setIfInBounds x1.toNat (to.getD x1.toNat 0#32 + «from».getD x1.toNat 0#32)))
+      else .throws .indexOutOfRange
+    else .throws .indexOutOfRange
+  else .value (.done to)
+
+/-- `void Diesis.Samples.PartsGiven.Added(System.Span<int> to, System.ReadOnlySpan<int> from)` -/
+def Compiled.Diesis.Samples.PartsGiven.Added (to «from» : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  Dotnet.loop (fun (s : BitVec 32 × Array (BitVec 32)) =>
+     Compiled.Diesis.Samples.PartsGiven.Added.loop1 «from» s.1 s.2) (0#32, to)
+
+/-- `void Diesis.Samples.Parts.AddedInOneArray(int[] a, int half)` -/
+def Compiled.Diesis.Samples.Parts.AddedInOneArray (a : Array (BitVec 32)) (half : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult 0#32 || (v1 - 0#32).ult half then .throws .argumentOutOfRange
+  else if v1.ult half then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - half
+    (Compiled.Diesis.Samples.PartsGiven.Added (Dotnet.copy a (0#32).toNat (Array.replicate half.toNat 0#32) (0#32).toNat half.toNat) (Dotnet.copy a half.toNat (Array.replicate v2.toNat 0#32) (0#32).toNat v2.toNat)).bind fun (r1 : Array (BitVec 32)) =>
+      .value (Dotnet.copy r1 (0#32).toNat a (0#32).toNat half.toNat)
+
+/-- `void Diesis.Samples.Parts.AddedFromAnother(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.AddedFromAnother (a : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.slt 0#32 then .throws .overflow
+  else if v1.ult 1#32 then .throws .argumentOutOfRange
+  else
+    let v2 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
+    let v3 : BitVec 32 := v1 - 1#32
+    (Compiled.Diesis.Samples.PartsGiven.Added (Dotnet.copy v2 (1#32).toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v3.toNat) a).bind fun (r1 : Array (BitVec 32)) =>
+      Compiled.Diesis.Samples.PartsGiven.Added a (Dotnet.copy r1 (0#32).toNat v2 (1#32).toNat v3.toNat)
+
+/-- One round of loop 1 in `int Diesis.Samples.PartsGiven.TryDigits(System.Span<char> to, int n, int& written)` -/
+def Compiled.Diesis.Samples.PartsGiven.TryDigits.loop1 (x1 x2 n written : BitVec 32) (to : Array (BitVec 16)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 16)) (BitVec 32 × Array (BitVec 16) × BitVec 32)) :=
+  if (0#32).slt n then
+    if written = x1 then .value (.done (4294967295#32, to, 0#32))
+    else if written.ult x1 then .value (.next (n.sdiv 10#32, written + 1#32, to.setIfInBounds (x2 + written).toNat ((48#32 + n.srem 10#32).setWidth 16)))
+    else .throws .indexOutOfRange
+  else if x1.ult 0#32 || (x1 - 0#32).ult written then .throws .argumentOutOfRange
+  else .value (.done (written, Dotnet.copy (Dotnet.copy to x2.toNat (Array.replicate written.toNat 0#16) (0#32).toNat written.toNat).reverse (0#32).toNat to x2.toNat written.toNat, written))
+
+/-- `int Diesis.Samples.PartsGiven.TryDigits(System.Span<char> to, int n, int& written)` -/
+def Compiled.Diesis.Samples.PartsGiven.TryDigits (to : Array (BitVec 16)) (n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (BitVec 16) × BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Array (BitVec 16)) =>
+     Compiled.Diesis.Samples.PartsGiven.TryDigits.loop1 (BitVec.ofNat 32 to.size) 0#32 s.1 s.2.1 s.2.2) (n, 0#32, to)
+
+/-- `int Diesis.Samples.Parts.Digits(char[] a, int n)` -/
+def Compiled.Diesis.Samples.Parts.Digits (a : Array (BitVec 16)) (n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (BitVec 16)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else
+    let v2 : BitVec 32 := v1 - 1#32
+    (Compiled.Diesis.Samples.PartsGiven.TryDigits (Dotnet.copy a (1#32).toNat (Array.replicate v2.toNat 0#16) (0#32).toNat v2.toNat) n).bind fun (r1 : BitVec 32 × Array (BitVec 16) × BitVec 32) =>
+      .value (r1.1 + (r1.2.2 * 100#32), Dotnet.copy r1.2.1 (0#32).toNat a (1#32).toNat v2.toNat)
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.Shorter(System.ReadOnlySpan<int> values)` -/
+def Compiled.Diesis.Samples.Parts.Shorter.loop1 (values : Array (BitVec 32)) (x1 x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32) (BitVec 32)) :=
+  if (0#32).slt x1 then
+    if (0#32).ult x1 then
+      if x1.ult 1#32 then .throws .argumentOutOfRange
+      else .value (.next (x1 - 1#32, x2 + values.getD x3.toNat 0#32, x3 + 1#32))
+    else .throws .indexOutOfRange
+  else .value (.done x2)
+
+/-- `int Diesis.Samples.Parts.Shorter(System.ReadOnlySpan<int> values)` -/
+def Compiled.Diesis.Samples.Parts.Shorter (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.Shorter.loop1 values s.1 s.2.1 s.2.2) (BitVec.ofNat 32 values.size, 0#32, 0#32)
+
+/-- `int Diesis.Samples.Parts.ShorterArray(int[] values)` -/
+def Compiled.Diesis.Samples.Parts.ShorterArray (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  Compiled.Diesis.Samples.Parts.Shorter values
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.ShorterInALoop(int[] values)` -/
+def Compiled.Diesis.Samples.Parts.ShorterInALoop.loop1 (values : Array (BitVec 32)) (x1 x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32) (BitVec 32)) :=
+  if (0#32).slt x1 then
+    if (0#32).ult x1 then
+      if x1.ult 1#32 then .throws .argumentOutOfRange
+      else .value (.next (x1 - 1#32, x2 + values.getD x3.toNat 0#32, x3 + 1#32))
+    else .throws .indexOutOfRange
+  else .value (.done x2)
+
+/-- `int Diesis.Samples.Parts.ShorterInALoop(int[] values)` -/
+def Compiled.Diesis.Samples.Parts.ShorterInALoop (values : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.ShorterInALoop.loop1 values s.1 s.2.1 s.2.2) (BitVec.ofNat 32 values.size, 0#32, 0#32)
+
+/-- One round of loop 1 in `void Diesis.Samples.Parts.Each(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.Each.loop1 (x1 : BitVec 32) (a : Array (BitVec 32)) (x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32) × BitVec 32) (Array (BitVec 32))) :=
+  if x1 = 0#32 then .value (.done a)
+  else if (0#32).ult x1 then
+    if x1.ult 1#32 then .throws .argumentOutOfRange
+    else .value (.next (x1 - 1#32, a.setIfInBounds x2.toNat (a.getD x2.toNat 0#32 + 1#32), x2 + 1#32))
+  else .throws .indexOutOfRange
+
+/-- `void Diesis.Samples.Parts.Each(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.Each (a : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  Dotnet.loop (fun (s : BitVec 32 × Array (BitVec 32) × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.Each.loop1 s.1 s.2.1 s.2.2) (BitVec.ofNat 32 a.size, a, 0#32)
+
+/-- One round of loop 1.1 in `void Diesis.Samples.Parts.Rows(int[] a, int width)` -/
+def Compiled.Diesis.Samples.Parts.Rows.loop1.loop1 (x1 x2 width x3 x4 : BitVec 32) (a : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32)) (Dotnet.Step (Array (BitVec 32) × BitVec 32) (Array (BitVec 32)))) :=
+  if x4.slt x1 then
+    if x4.ult x1 then .value (.next (x4 + 1#32, a.setIfInBounds (x3 + x4).toNat (x4 + x2)))
+    else .throws .indexOutOfRange
+  else .value (.done (.next (a, x2 + width)))
+
+/-- One round of loop 1 in `void Diesis.Samples.Parts.Rows(int[] a, int width)` -/
+def Compiled.Diesis.Samples.Parts.Rows.loop1 (width : BitVec 32) (a : Array (BitVec 32)) (x1 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (Array (BitVec 32) × BitVec 32) (Array (BitVec 32))) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.slt (x1 + width) then .value (.done a)
+  else if v1.ult x1 || (v1 - x1).ult width then .throws .argumentOutOfRange
+  else
+    Dotnet.loop (fun (s : BitVec 32 × Array (BitVec 32)) =>
+       Compiled.Diesis.Samples.Parts.Rows.loop1.loop1 width x1 width x1 s.1 s.2) (0#32, a)
+
+/-- `void Diesis.Samples.Parts.Rows(int[] a, int width)` -/
+def Compiled.Diesis.Samples.Parts.Rows (a : Array (BitVec 32)) (width : BitVec 32) : Dotnet.Outcome (Array (BitVec 32)) :=
+  if (0#32).slt width then
+    Dotnet.loop (fun (s : Array (BitVec 32) × BitVec 32) =>
+       Compiled.Diesis.Samples.Parts.Rows.loop1 width s.1 s.2) (a, 0#32)
+  else .value a
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.FromBothEnds(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.FromBothEnds.loop1 (x1 x2 : BitVec 32) (a : Array (BitVec 32)) (x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (BitVec 32 × Array (BitVec 32))) :=
+  if x1.slt 2#32 then .value (.done (x2, a))
+  else if (0#32).ult x1 then
+    let v1 : BitVec 32 := x1 - 1#32
+    if v1.ult x1 then
+      let v2 : BitVec 32 := v1 - 1#32
+      if x1.ult 1#32 || v1.ult v2 then .throws .argumentOutOfRange
+      else
+        let v3 : BitVec 32 := x3 + v1
+        let v4 : Array (BitVec 32) := (a.setIfInBounds x3.toNat (a.getD v3.toNat 0#32)).setIfInBounds v3.toNat (a.getD x3.toNat 0#32)
+        .value (.next (v2, x2 + v4.getD x3.toNat 0#32, v4, x3 + 1#32))
+    else .throws .indexOutOfRange
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.FromBothEnds(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.FromBothEnds (a : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.FromBothEnds.loop1 s.1 s.2.1 s.2.2.1 s.2.2.2) (BitVec.ofNat 32 a.size, 0#32, a, 0#32)
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.Where(int[] sorted, int wanted)` -/
+def Compiled.Diesis.Samples.Parts.Where.loop1 (sorted : Array (BitVec 32)) (wanted x1 x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32) (BitVec 32)) :=
+  if (0#32).slt x1 then
+    let v1 : BitVec 32 := x1.sdiv 2#32
+    if v1.ult x1 then
+      let v2 : BitVec 32 := sorted.getD (x2 + v1).toNat 0#32
+      if v2 = wanted then .value (.done (x3 + v1))
+      else if v2.slt wanted then
+        let v3 : BitVec 32 := v1 + 1#32
+        if x1.ult v3 then .throws .argumentOutOfRange
+        else .value (.next (x1 - v3, x2 + v3, x3 + v3))
+      else if x1.ult 0#32 || (x1 - 0#32).ult v1 then .throws .argumentOutOfRange
+      else .value (.next (v1, x2, x3))
+    else .throws .indexOutOfRange
+  else .value (.done (~~~x3))
+
+/-- `int Diesis.Samples.Parts.Where(int[] sorted, int wanted)` -/
+def Compiled.Diesis.Samples.Parts.Where (sorted : Array (BitVec 32)) (wanted : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.Where.loop1 sorted wanted s.1 s.2.1 s.2.2) (BitVec.ofNat 32 sorted.size, 0#32, 0#32)
+
+/-- One round of loop 1 in `int[] Diesis.Samples.Parts.Merged(int[] a, int[] b)` -/
+def Compiled.Diesis.Samples.Parts.Merged.loop1 (b a : Array (BitVec 32)) (x1 x2 x3 x4 x5 : BitVec 32) (x6 : Array (BitVec 32)) (x7 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (Array (BitVec 32))) :=
+  if (0#32).slt x1 then
+    let v1 : Bool := (0#32).ult x2
+    let v2 : BitVec 32 := a.getD x5.toNat 0#32
+    let v3 : Bool := (0#32).ult x1
+    let v4 : BitVec 32 := x1 - 1#32
+    let v5 : Bool := x1.ult 1#32
+    let v6 : BitVec 32 := x7 + 1#32
+    let next1 : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (Array (BitVec 32))) :=
+      if v3 then
+        if v1 then
+          if x2.ult 1#32 then .throws .argumentOutOfRange
+          else if v5 then .throws .argumentOutOfRange
+          else .value (.next (v4, x2 - 1#32, x3, x4, x5 + 1#32, x6.setIfInBounds x7.toNat v2, v6))
+        else .throws .indexOutOfRange
+      else .throws .indexOutOfRange
+    if x3 = 0#32 then next1
+    else
+      let v7 : Bool := (0#32).ult x3
+      let v8 : BitVec 32 := b.getD x4.toNat 0#32
+      let next2 : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (Array (BitVec 32))) :=
+        if v3 then
+          if v7 then
+            if x3.ult 1#32 then .throws .argumentOutOfRange
+            else if v5 then .throws .argumentOutOfRange
+            else .value (.next (v4, x2, x3 - 1#32, x4 + 1#32, x5, x6.setIfInBounds x7.toNat v8, v6))
+          else .throws .indexOutOfRange
+        else .throws .indexOutOfRange
+      if (0#32).slt x2 then
+        if v1 then
+          if v7 then
+            if v8.slt v2 then next2
+            else next1
+          else .throws .indexOutOfRange
+        else .throws .indexOutOfRange
+      else next2
+  else .value (.done x6)
+
+/-- `int[] Diesis.Samples.Parts.Merged(int[] a, int[] b)` -/
+def Compiled.Diesis.Samples.Parts.Merged (a b : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  let v2 : BitVec 32 := BitVec.ofNat 32 b.size
+  let v3 : BitVec 32 := v1 + v2
+  if v3.slt 0#32 then .throws .overflow
+  else
+    Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) =>
+       Compiled.Diesis.Samples.Parts.Merged.loop1 b a s.1 s.2.1 s.2.2.1 s.2.2.2.1 s.2.2.2.2.1 s.2.2.2.2.2.1 s.2.2.2.2.2.2) (v3, v1, v2, 0#32, 0#32, Array.replicate v3.toNat 0#32, 0#32)
+
+/-- One round of loop 1.1 in `int Diesis.Samples.Parts.InTwoLoops(int[] a, int width)` -/
+def Compiled.Diesis.Samples.Parts.InTwoLoops.loop1.loop1 (x1 width x2 x3 x4 : BitVec 32) (a : Array (BitVec 32)) (x5 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (BitVec 32 × Array (BitVec 32)))) :=
+  if (0#32).slt x3 then
+    if (0#32).ult x3 then
+      if x3.ult 1#32 then .throws .argumentOutOfRange
+      else
+        let v1 : Array (BitVec 32) := a.setIfInBounds x5.toNat (a.getD x5.toNat 0#32 + 1#32)
+        .value (.next (x3 - 1#32, x4 + v1.getD x5.toNat 0#32, v1, x5 + 1#32))
+    else .throws .indexOutOfRange
+  else if x1.ult width then .throws .argumentOutOfRange
+  else .value (.done (.next (x1 - width, x4, a, x2 + width)))
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.InTwoLoops(int[] a, int width)` -/
+def Compiled.Diesis.Samples.Parts.InTwoLoops.loop1 (width x1 x2 : BitVec 32) (a : Array (BitVec 32)) (x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (BitVec 32 × Array (BitVec 32))) :=
+  if x1.slt width then .value (.done (x2, a))
+  else if x1.ult 0#32 || (x1 - 0#32).ult width then .throws .argumentOutOfRange
+  else
+    Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) =>
+       Compiled.Diesis.Samples.Parts.InTwoLoops.loop1.loop1 x1 width x3 s.1 s.2.1 s.2.2.1 s.2.2.2) (width, x2, a, x3)
+
+/-- `int Diesis.Samples.Parts.InTwoLoops(int[] a, int width)` -/
+def Compiled.Diesis.Samples.Parts.InTwoLoops (a : Array (BitVec 32)) (width : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  if width.slt 1#32 then .value (4294967295#32, a)
+  else
+    Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) =>
+       Compiled.Diesis.Samples.Parts.InTwoLoops.loop1 width s.1 s.2.1 s.2.2.1 s.2.2.2) (BitVec.ofNat 32 a.size, 0#32, a, 0#32)
+
+/-- One round of loop 1.1 in `int Diesis.Samples.Parts.Fields(byte[] message)` -/
+def Compiled.Diesis.Samples.Parts.Fields.loop1.loop1 (x1 x2 x3 x4 : BitVec 32) (message : Array (BitVec 8)) (x5 x6 x7 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32) (BitVec 32))) :=
+  if x6.slt x1 then
+    if x6.ult x1 then .value (.next (x6 + 1#32, x7 + (message.getD (x5 + x6).toNat 0#8).setWidth 32))
+    else .throws .indexOutOfRange
+  else
+    let v1 : BitVec 32 := x3 + 1#32
+    if x2.ult v1 then .throws .argumentOutOfRange
+    else .value (.done (.next (x2 - v1, x7, x4 + v1)))
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.Fields(byte[] message)` -/
+def Compiled.Diesis.Samples.Parts.Fields.loop1 (message : Array (BitVec 8)) (x1 x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32) (BitVec 32)) :=
+  if x1.slt 2#32 then .value (.done x2)
+  else if (0#32).ult x1 then
+    let v1 : BitVec 32 := (message.getD x3.toNat 0#8).setWidth 32
+    if x1.slt (v1 + 1#32) then .throws .format
+    else if x1.ult 1#32 || (x1 - 1#32).ult v1 then .throws .argumentOutOfRange
+    else
+      Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+         Compiled.Diesis.Samples.Parts.Fields.loop1.loop1 v1 x1 v1 x3 message (x3 + 1#32) s.1 s.2) (0#32, x2)
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.Fields(byte[] message)` -/
+def Compiled.Diesis.Samples.Parts.Fields (message : Array (BitVec 8)) : Dotnet.Outcome (BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.Fields.loop1 message s.1 s.2.1 s.2.2) (BitVec.ofNat 32 message.size, 0#32, 0#32)
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.InAMemory(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.InAMemory.loop1 (x1 x2 : BitVec 32) (a : Array (BitVec 32)) (x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) (BitVec 32 × Array (BitVec 32))) :=
+  if (0#32).slt x1 then
+    if (0#32).ult x1 then
+      if x1.ult 1#32 then .throws .argumentOutOfRange
+      else
+        let v1 : Array (BitVec 32) := a.setIfInBounds x3.toNat (a.getD x3.toNat 0#32 + 1#32)
+        .value (.next (x1 - 1#32, x2 + v1.getD x3.toNat 0#32, v1, x3 + 1#32))
+    else .throws .indexOutOfRange
+  else .value (.done (x2, a))
+
+/-- `int Diesis.Samples.Parts.InAMemory(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.InAMemory (a : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.InAMemory.loop1 s.1 s.2.1 s.2.2.1 s.2.2.2) (BitVec.ofNat 32 a.size, 0#32, a, 0#32)
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.WhileItFails(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.WhileItFails.loop1 (x1 x2 : BitVec 32) (a : Array (BitVec 32)) (x3 x4 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32 × BitVec 32) (BitVec 32 × Array (BitVec 32))) :=
+  if x1.slt 4#32 then
+    let v1 : BitVec 32 := x3 - 1#32
+    let v2 : Bool := x3.ult 1#32
+    let v3 : BitVec 32 := x4 + 1#32
+    let v4 : Bool := (0#32).ult v1
+    .value (.next (x1 + 1#32, if v2 then x2 + 100#32
+                              else if v4 then x2
+                              else x2 + 1#32, if v2 then a
+                                              else if v4 then a.setIfInBounds v3.toNat (a.getD v3.toNat 0#32 + 1#32)
+                                              else a, if v2 then x3
+                                                      else v1, if v2 then x4
+                                                               else v3))
+  else .value (.done (x2, a))
+
+/-- `int Diesis.Samples.Parts.WhileItFails(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.WhileItFails (a : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Array (BitVec 32) × BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.WhileItFails.loop1 s.1 s.2.1 s.2.2.1 s.2.2.2.1 s.2.2.2.2) (0#32, 0#32, a, BitVec.ofNat 32 a.size, 0#32)
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.ThroughAReferenceToAPart(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.ThroughAReferenceToAPart.loop1 (x1 x2 x3 x4 : BitVec 32) (a : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Array (BitVec 32)) (BitVec 32 × Array (BitVec 32))) :=
+  if x3.slt x1 then
+    if x3.ult x1 then
+      let v1 : BitVec 32 := x2 + x3
+      let v2 : Array (BitVec 32) := a.setIfInBounds v1.toNat (a.getD v1.toNat 0#32 + 1#32)
+      .value (.next (x3 + 1#32, x4 + v2.getD v1.toNat 0#32, v2))
+    else .throws .indexOutOfRange
+  else .value (.done (x4, a))
+
+/-- `int Diesis.Samples.Parts.ThroughAReferenceToAPart(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.ThroughAReferenceToAPart (a : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if v1.ult 1#32 then .throws .argumentOutOfRange
+  else
+    Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Array (BitVec 32)) =>
+       Compiled.Diesis.Samples.Parts.ThroughAReferenceToAPart.loop1 (v1 - 1#32) 1#32 s.1 s.2.1 s.2.2) (0#32, 0#32, a)
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.CutByAReference(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.CutByAReference.loop1 (a : Array (BitVec 32)) (x1 x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × BitVec 32) (BitVec 32)) :=
+  if x1.slt 4#32 then .value (.done x2)
+  else
+    let v1 : BitVec 32 := x1 - 2#32
+    if x1.ult 2#32 || v1.ult v1 then .throws .argumentOutOfRange
+    else if (0#32).ult v1 then
+      if (1#32).ult v1 then
+        let v2 : BitVec 32 := x1 - 4#32
+        if x1.ult 4#32 || v2.ult v2 then .throws .argumentOutOfRange
+        else
+          let v3 : BitVec 32 := x3 + 2#32
+          .value (.next (v2, x2 + (a.getD v3.toNat 0#32 - a.getD (v3 + 1#32).toNat 0#32), x3 + 4#32))
+      else .throws .indexOutOfRange
+    else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.CutByAReference(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.CutByAReference (a : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.Parts.CutByAReference.loop1 a s.1 s.2.1 s.2.2) (BitVec.ofNat 32 a.size, 0#32, 0#32)
+
+/-- One round of loop 1 in `System.ReadOnlySpan<char> Diesis.Samples.PartsGiven.Behind(string text, char c)` -/
+def Compiled.Diesis.Samples.PartsGiven.Behind.loop1 (x1 : Array (BitVec 16)) (c : BitVec 16) (x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (Array (BitVec 16))) :=
+  let v1 : Array (BitVec 16) := Dotnet.copy x1 x3.toNat (Array.replicate x2.toNat 0#16) (0#32).toNat x2.toNat
+  if (0#32).slt x2 then
+    if (0#32).ult x2 then
+      if (x1.getD x3.toNat 0#16).setWidth 32 = c.setWidth 32 then
+        if x2.ult 1#32 then .throws .argumentOutOfRange
+        else .value (.next (x2 - 1#32, x3 + 1#32))
+      else .value (.done v1)
+    else .throws .indexOutOfRange
+  else .value (.done v1)
+
+/-- `System.ReadOnlySpan<char> Diesis.Samples.PartsGiven.Behind(string text, char c)` -/
+def Compiled.Diesis.Samples.PartsGiven.Behind (text : Dotnet.Text) (c : BitVec 16) : Dotnet.Outcome (Array (BitVec 16)) :=
+  let v1 : Array (BitVec 16) := text.units
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.PartsGiven.Behind.loop1 v1 c s.1 s.2) (BitVec.ofNat 32 v1.size, 0#32)
+
+/-- `string Diesis.Samples.Parts.BehindAll(string text, char c)` -/
+def Compiled.Diesis.Samples.Parts.BehindAll (text : Dotnet.Text) (c : BitVec 16) : Dotnet.Outcome Dotnet.Text :=
+  (Compiled.Diesis.Samples.PartsGiven.Behind text c).bind fun (r1 : Array (BitVec 16)) =>
+    .value (Dotnet.Text.of r1)
+
+/-- One round of loop 1 in `System.ReadOnlySpan<char> System.MemoryExtensions.Trim(System.ReadOnlySpan<char> span)` -/
+def Compiled.System.MemoryExtensions.Trim_System_ReadOnlySpan_char_.loop1 (src : Array (BitVec 16)) (start «end» : BitVec 32) (endPhase : Bool) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Bool) (Array (BitVec 16))) :=
+  if start.ult «end» then
+    if endPhase then
+      let v1 : BitVec 32 := «end» - 1#32
+      if Dotnet.Unicode.isWhiteSpace (src.getD v1.toNat 0#16) then .value (.next (start, v1, true))
+      else
+        let v2 : BitVec 32 := «end» - start
+        .value (.done (Dotnet.copy src start.toNat (Array.replicate v2.toNat 0#16) (0#32).toNat v2.toNat))
+    else if Dotnet.Unicode.isWhiteSpace (src.getD start.toNat 0#16) then .value (.next (start + 1#32, «end», false))
+    else .value (.next (start, «end», true))
+  else .value (.done #[])
+
+/-- `System.ReadOnlySpan<char> System.MemoryExtensions.Trim(System.ReadOnlySpan<char> span)` -/
+def Compiled.System.MemoryExtensions.Trim_System_ReadOnlySpan_char_ (span : Array (BitVec 16)) : Dotnet.Outcome (Array (BitVec 16)) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Bool) =>
+     Compiled.System.MemoryExtensions.Trim_System_ReadOnlySpan_char_.loop1 span s.1 s.2.1 s.2.2) (0#32, BitVec.ofNat 32 span.size, false)
+
+/-- One round of loop 1 in `System.ReadOnlySpan<char> Diesis.Samples.PartsGiven.BehindWithoutSpaces(string text, char c)` -/
+def Compiled.Diesis.Samples.PartsGiven.BehindWithoutSpaces.loop1 (x1 : Array (BitVec 16)) (c : BitVec 16) (x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (Array (BitVec 16))) :=
+  let next1 : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (Array (BitVec 16))) :=
+    (Compiled.System.MemoryExtensions.Trim_System_ReadOnlySpan_char_ (Dotnet.copy x1 x2.toNat (Array.replicate x3.toNat 0#16) (0#32).toNat x3.toNat)).bind fun (r1 : Array (BitVec 16)) =>
+      .value (.done r1)
+  if (0#32).slt x3 then
+    if (0#32).ult x3 then
+      if (x1.getD x2.toNat 0#16).setWidth 32 = c.setWidth 32 then
+        if x3.ult 1#32 then .throws .argumentOutOfRange
+        else .value (.next (x2 + 1#32, x3 - 1#32))
+      else next1
+    else .throws .indexOutOfRange
+  else next1
+
+/-- `System.ReadOnlySpan<char> Diesis.Samples.PartsGiven.BehindWithoutSpaces(string text, char c)` -/
+def Compiled.Diesis.Samples.PartsGiven.BehindWithoutSpaces (text : Dotnet.Text) (c : BitVec 16) : Dotnet.Outcome (Array (BitVec 16)) :=
+  let v1 : Array (BitVec 16) := text.units
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+     Compiled.Diesis.Samples.PartsGiven.BehindWithoutSpaces.loop1 v1 c s.1 s.2) (0#32, BitVec.ofNat 32 v1.size)
+
+/-- `int Diesis.Samples.Parts.LeftBehindAll(string text, char c)` -/
+def Compiled.Diesis.Samples.Parts.LeftBehindAll (text : Dotnet.Text) (c : BitVec 16) : Dotnet.Outcome (BitVec 32) :=
+  (Compiled.Diesis.Samples.PartsGiven.BehindWithoutSpaces text c).bind fun (r1 : Array (BitVec 16)) =>
+    .value (BitVec.ofNat 32 r1.size)
+
+/-- `int Diesis.Samples.Parts.ClearedOrNull(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.ClearedOrNull (a : Option (Array (BitVec 32))) (i n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i || (0#32 - i).ult n then .throws .argumentOutOfRange
+    else .value (4294967295#32, a)
+  else
+    let v1 : Array (BitVec 32) := a.getD #[]
+    let v2 : BitVec 32 := BitVec.ofNat 32 v1.size
+    if v2.ult i || (v2 - i).ult n then .throws .argumentOutOfRange
+    else .value (v2, Option.some (Dotnet.copy (Array.replicate (Dotnet.copy v1 i.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat).size 0#32) (0#32).toNat v1 i.toNat n.toNat))
+
+/-- `void Diesis.Samples.Parts.FilledOrNull(int[] a, int i, int n, int value)` -/
+def Compiled.Diesis.Samples.Parts.FilledOrNull (a : Option (Array (BitVec 32))) (i n value : BitVec 32) : Dotnet.Outcome (Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i || (0#32 - i).ult n then .throws .argumentOutOfRange
+    else .value a
+  else
+    let v1 : Array (BitVec 32) := a.getD #[]
+    let v2 : BitVec 32 := BitVec.ofNat 32 v1.size
+    if v2.ult i || (v2 - i).ult n then .throws .argumentOutOfRange
+    else .value (Option.some (Dotnet.copy (Array.replicate (Dotnet.copy v1 i.toNat (Array.replicate n.toNat 0#32) (0#32).toNat n.toNat).size value) (0#32).toNat v1 i.toNat n.toNat))
+
+/-- `void Diesis.Samples.Parts.FilledBehindOrNull(int[] a, int i, int value)` -/
+def Compiled.Diesis.Samples.Parts.FilledBehindOrNull (a : Option (Array (BitVec 32))) (i value : BitVec 32) : Dotnet.Outcome (Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i then .throws .argumentOutOfRange
+    else .value a
+  else
+    let v1 : Array (BitVec 32) := a.getD #[]
+    let v2 : BitVec 32 := BitVec.ofNat 32 v1.size
+    if v2.ult i then .throws .argumentOutOfRange
+    else
+      let v3 : BitVec 32 := v2 - i
+      .value (Option.some (Dotnet.copy (Array.replicate (Dotnet.copy v1 i.toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v3.toNat).size value) (0#32).toNat v1 i.toNat v3.toNat))
+
+/-- `void Diesis.Samples.Parts.CopiedIntoOrNull(int[] a, int i, int n, int value)` -/
+def Compiled.Diesis.Samples.Parts.CopiedIntoOrNull (a : Option (Array (BitVec 32))) (i n value : BitVec 32) : Dotnet.Outcome (Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i || (0#32 - i).ult n then .throws .argumentOutOfRange
+    else .throws .argument
+  else
+    let v1 : Array (BitVec 32) := a.getD #[]
+    let v2 : BitVec 32 := BitVec.ofNat 32 v1.size
+    if v2.ult i || (v2 - i).ult n then .throws .argumentOutOfRange
+    else if n.ult 2#32 then .throws .argument
+    else .value (Option.some (Dotnet.copy ((Array.replicate (2#32).toNat 0#32).setIfInBounds (1#32).toNat value) (0#32).toNat v1 i.toNat (2#32).toNat))
+
+/-- `int Diesis.Samples.Parts.WrittenOrNull(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.WrittenOrNull (a : Option (Array (BitVec 32))) (i n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i || (0#32 - i).ult n then .throws .argumentOutOfRange
+    else if (0#32).toNat < (#[] : Array (BitVec 32)).size then .value (0#32, a)
+    else .throws .indexOutOfRange
+  else
+    let v1 : Array (BitVec 32) := a.getD #[]
+    let v2 : BitVec 32 := BitVec.ofNat 32 v1.size
+    if v2.ult i || (v2 - i).ult n then .throws .argumentOutOfRange
+    else if (0#32).ult n then .value (n, Option.some (v1.setIfInBounds i.toNat 7#32))
+    else .throws .indexOutOfRange
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.NumberedOrNull(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.NumberedOrNull.loop1 (a : Option (Array (BitVec 32))) (x1 x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (BitVec 32 × Option (Array (BitVec 32)))) :=
+  if (0#32).slt x1 then
+    if (0#32).ult x1 then
+      if x1.ult 1#32 then .throws .argumentOutOfRange
+      else .value (.next (x1 - 1#32, x2 + 1#32))
+    else .throws .indexOutOfRange
+  else .value (.done (x2, a))
+
+/-- One round of loop 2 in `int Diesis.Samples.Parts.NumberedOrNull(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.NumberedOrNull.loop2 (x1 x2 : BitVec 32) (a : Option (Array (BitVec 32))) (x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Option (Array (BitVec 32)) × BitVec 32) (BitVec 32 × Option (Array (BitVec 32)))) :=
+  if (0#32).slt x1 then
+    if (0#32).ult x1 then
+      if x1.ult 1#32 then .throws .argumentOutOfRange
+      else .value (.next (x1 - 1#32, x2 + 1#32, Option.some ((a.getD #[]).setIfInBounds x3.toNat x2), x3 + 1#32))
+    else .throws .indexOutOfRange
+  else .value (.done (x2, a))
+
+/-- `int Diesis.Samples.Parts.NumberedOrNull(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.NumberedOrNull (a : Option (Array (BitVec 32))) (i n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i || (0#32 - i).ult n then .throws .argumentOutOfRange
+    else
+      Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+         Compiled.Diesis.Samples.Parts.NumberedOrNull.loop1 a s.1 s.2) (0#32, 0#32)
+  else
+    let v1 : BitVec 32 := BitVec.ofNat 32 (a.getD #[]).size
+    if v1.ult i || (v1 - i).ult n then .throws .argumentOutOfRange
+    else
+      Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Option (Array (BitVec 32)) × BitVec 32) =>
+         Compiled.Diesis.Samples.Parts.NumberedOrNull.loop2 s.1 s.2.1 s.2.2.1 s.2.2.2) (n, 0#32, a, i)
+
+/-- One round of loop 1 in `int Diesis.Samples.Parts.NumberedInAMemoryOrNull(int[] a, int i)` -/
+def Compiled.Diesis.Samples.Parts.NumberedInAMemoryOrNull.loop1 (a : Option (Array (BitVec 32))) (x1 x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (BitVec 32 × Option (Array (BitVec 32)))) :=
+  if (0#32).slt x1 then
+    if (0#32).ult x1 then
+      if x1.ult 1#32 then .throws .argumentOutOfRange
+      else .value (.next (x1 - 1#32, x2 + 1#32))
+    else .throws .indexOutOfRange
+  else .value (.done (x2, a))
+
+/-- One round of loop 2 in `int Diesis.Samples.Parts.NumberedInAMemoryOrNull(int[] a, int i)` -/
+def Compiled.Diesis.Samples.Parts.NumberedInAMemoryOrNull.loop2 (x1 x2 : BitVec 32) (a : Option (Array (BitVec 32))) (x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32 × Option (Array (BitVec 32)) × BitVec 32) (BitVec 32 × Option (Array (BitVec 32)))) :=
+  if (0#32).slt x1 then
+    if (0#32).ult x1 then
+      if x1.ult 1#32 then .throws .argumentOutOfRange
+      else .value (.next (x1 - 1#32, x2 + 1#32, Option.some ((a.getD #[]).setIfInBounds x3.toNat x2), x3 + 1#32))
+    else .throws .indexOutOfRange
+  else .value (.done (x2, a))
+
+/-- `int Diesis.Samples.Parts.NumberedInAMemoryOrNull(int[] a, int i)` -/
+def Compiled.Diesis.Samples.Parts.NumberedInAMemoryOrNull (a : Option (Array (BitVec 32))) (i : BitVec 32) : Dotnet.Outcome (BitVec 32 × Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i then .throws .argumentOutOfRange
+    else
+      Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+         Compiled.Diesis.Samples.Parts.NumberedInAMemoryOrNull.loop1 a s.1 s.2) (0#32, 0#32)
+  else
+    let v1 : BitVec 32 := BitVec.ofNat 32 (a.getD #[]).size
+    if v1.ult i then .throws .argumentOutOfRange
+    else
+      Dotnet.loop (fun (s : BitVec 32 × BitVec 32 × Option (Array (BitVec 32)) × BitVec 32) =>
+         Compiled.Diesis.Samples.Parts.NumberedInAMemoryOrNull.loop2 s.1 s.2.1 s.2.2.1 s.2.2.2) (v1 - i, 0#32, a, i)
+
+/-- `int Diesis.Samples.Parts.InAMemoryOrNull(int[] a, int i, int n)` -/
+def Compiled.Diesis.Samples.Parts.InAMemoryOrNull (a : Option (Array (BitVec 32))) (i n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Option (Array (BitVec 32))) :=
+  if a.isNone then
+    if (0#32).ult i || (0#32 - i).ult n then .throws .argumentOutOfRange
+    else if (0#32).toNat < (#[] : Array (BitVec 32)).size then .value (0#32, a)
+    else .throws .indexOutOfRange
+  else
+    let v1 : Array (BitVec 32) := a.getD #[]
+    let v2 : BitVec 32 := BitVec.ofNat 32 v1.size
+    if v2.ult i || (v2 - i).ult n then .throws .argumentOutOfRange
+    else if (0#32).ult n then .value (n, Option.some (v1.setIfInBounds i.toNat 7#32))
+    else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.Nothing()` -/
+def Compiled.Diesis.Samples.Parts.Nothing : Dotnet.Outcome (BitVec 32) :=
+  .value 0#32
+
+/-- `int Diesis.Samples.Parts.PerhapsNothing(int[] a, bool some)` -/
+def Compiled.Diesis.Samples.Parts.PerhapsNothing (a : Array (BitVec 32)) (some : Bool) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  let v1 : BitVec 32 := BitVec.ofNat 32 a.size
+  if some then
+    if v1.ult 1#32 then .throws .argumentOutOfRange
+    else
+      let v2 : BitVec 32 := v1 - 1#32
+      let next1 (a1 : Array (BitVec 32)) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) := .value (v2 + BitVec.ofNat 32 a1.size, a1)
+      if (0#32).slt v2 then
+        if (0#32).ult v2 then next1 (a.setIfInBounds (1#32).toNat 8#32)
+        else .throws .indexOutOfRange
+      else next1 a
+  else .value (0#32 + v1, a)
+
+/-- `int Diesis.Samples.Parts.AnotherArray(int[] a, bool isNew)` -/
+def Compiled.Diesis.Samples.Parts.AnotherArray (a : Array (BitVec 32)) (isNew : Bool) : Dotnet.Outcome (BitVec 32 × Array (BitVec 32)) :=
+  if (0#32).toNat < a.size then
+    let v1 : Array (BitVec 32) := a.setIfInBounds (0#32).toNat 1#32
+    if isNew then .value (((Array.replicate (2#32).toNat 0#32).setIfInBounds (1#32).toNat 2#32).getD (0#32).toNat 0#32, v1)
+    else if (1#32).toNat < a.size then
+      let v2 : Array (BitVec 32) := v1.setIfInBounds (1#32).toNat 2#32
+      .value (v2.getD (0#32).toNat 0#32, v2)
+    else .throws .indexOutOfRange
+  else .throws .indexOutOfRange
+
+/-- `int Diesis.Samples.Parts.AnEmptyOne(int[] a)` -/
+def Compiled.Diesis.Samples.Parts.AnEmptyOne (a : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  .value (if a.isNone then 0#32
+          else BitVec.ofNat 32 (a.getD #[]).size)
 
 /-- `new Diesis.Samples.Payment(long Cents, string Currency)` -/
 def Compiled.Diesis.Samples.Payment.new_long_string (Cents : BitVec 64) (Currency : Dotnet.Text) : Dotnet.Outcome Compiled.Diesis.Samples.Payment :=
@@ -14459,11 +15208,7 @@ def Compiled.Diesis.Samples.Texts.Put (all : Array Dotnet.Text) («at» : BitVec
 
 /-- `string[] Diesis.Samples.Texts.Two(string a)` -/
 def Compiled.Diesis.Samples.Texts.Two (a : Dotnet.Text) : Dotnet.Outcome (Array Dotnet.Text) :=
-  let v1 : Array Dotnet.Text := Array.replicate (2#32).toNat Dotnet.Text.null
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then .value ((v1.setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat (Dotnet.Text.of #[98#16] /- "b" -/))
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value (((Array.replicate (2#32).toNat Dotnet.Text.null).setIfInBounds (0#32).toNat a).setIfInBounds (1#32).toNat (Dotnet.Text.of #[98#16] /- "b" -/))
 
 /-- One round of loop 1 in `System.Collections.Generic.List<string> Diesis.Samples.Texts.Listed(string a, int n)` -/
 def Compiled.Diesis.Samples.Texts.Listed.loop1 (n : BitVec 32) (a : Dotnet.Text) (x1 : BitVec 32) (x2 : Array Dotnet.Text) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array Dotnet.Text) (Array Dotnet.Text)) :=
@@ -14868,11 +15613,8 @@ def Compiled.Diesis.Samples.Words.Array'.Start («from» : Array (BitVec 32)) (l
   let v1 : BitVec 32 := BitVec.ofNat 32 «from».size
   (Compiled.Diesis.Samples.Words.Array'.min' length v1).bind fun (r1 : BitVec 32) =>
     if r1.slt 0#32 then .throws .overflow
-    else
-      let v2 : Array (BitVec 32) := Array.replicate r1.toNat 0#32
-      let v3 : BitVec 32 := BitVec.ofNat 32 v2.size
-      if v1.ult v3 then .throws .argument
-      else .value (Dotnet.copy «from» (0#32).toNat v2 (0#32).toNat v3.toNat)
+    else if v1.ult r1 then .throws .argument
+    else .value (Dotnet.copy «from» (0#32).toNat (Array.replicate r1.toNat 0#32) (0#32).toNat r1.toNat)
 
 /-- `new Diesis.Samples.Words.Nat(int value)` -/
 def Compiled.Diesis.Samples.Words.Nat'.new (value : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Words.Nat' :=
@@ -15237,14 +15979,12 @@ def Compiled.Diesis.Samples.Parcel.Next (self : Compiled.Diesis.Samples.Parcel) 
 def Compiled.Diesis.Samples.Parcel.Swap (self : Compiled.Diesis.Samples.Parcel) (count : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Samples.Parcel) :=
   let v1 : BitVec 32 := count &&& 3#32
   let v2 : Bool := v1.slt 0#32
-  let v3 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
-  let v4 : Compiled.Diesis.Samples.Parcel := { self with _weights := Option.some v3 }
-  let v5 : BitVec 32 := BitVec.ofNat 32 v3.size
+  let v3 : Compiled.Diesis.Samples.Parcel := { self with _weights := Option.some (Array.replicate v1.toNat 0#32) }
   if self._weights.isNone then
     if v2 then .throws .overflow
-    else .value (v5, v4)
+    else .value (v1, v3)
   else if v2 then .throws .overflow
-  else .value (BitVec.ofNat 32 (self._weights.getD #[]).size - v5, v4)
+  else .value (BitVec.ofNat 32 (self._weights.getD #[]).size - v1, v3)
 
 /-- One round of loop 1 in `int Diesis.Samples.Parcel.Sum()` -/
 def Compiled.Diesis.Samples.Parcel.Sum.loop1 (_weights : Option (Array (BitVec 32))) (x1 x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (BitVec 32)) :=
@@ -15402,9 +16142,9 @@ def Compiled.Diesis.Samples.Voucher.OfNothing : Dotnet.Outcome (BitVec 32) :=
 
 /-- `int Diesis.Samples.Voucher.OfNew(int at)` -/
 def Compiled.Diesis.Samples.Voucher.OfNew («at» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Compiled.Diesis.Samples.Voucher := { Stamp := Option.none, Seat := 0#32 }
-  let v2 : Array Compiled.Diesis.Samples.Voucher := Array.replicate (3#32).toNat v1
-  if «at».toNat < v2.size then Compiled.Diesis.Samples.Voucher.Price (v2.getD «at».toNat v1)
+  if «at».ult 3#32 then
+    let v1 : Compiled.Diesis.Samples.Voucher := { Stamp := Option.none, Seat := 0#32 }
+    Compiled.Diesis.Samples.Voucher.Price ((Array.replicate (3#32).toNat v1).getD «at».toNat v1)
   else .throws .indexOutOfRange
 
 /-- `new Diesis.Samples.Impatient(int count)` -/
@@ -15758,28 +16498,21 @@ def Compiled.Diesis.Samples.Reservoir.SpanLength (self : Compiled.Diesis.Samples
 def Compiled.Diesis.Samples.Reservoir.SpanFrom (self : Compiled.Diesis.Samples.Reservoir) («at» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   if self._data.isNone then
     if (0#32).ult «at» then .throws .argumentOutOfRange
-    else
-      let v1 : BitVec 32 := 0#32 - «at»
-      .value (BitVec.ofNat 32 (Dotnet.copy #[] «at».toNat (Array.replicate v1.toNat 0#32) (0#32).toNat v1.toNat).size)
+    else .value 0#32
   else
-    let v2 : Array (BitVec 32) := self._data.getD #[]
-    let v3 : BitVec 32 := BitVec.ofNat 32 v2.size
-    if v3.ult «at» then .throws .argumentOutOfRange
-    else
-      let v4 : BitVec 32 := v3 - «at»
-      .value (BitVec.ofNat 32 (Dotnet.copy v2 «at».toNat (Array.replicate v4.toNat 0#32) (0#32).toNat v4.toNat).size)
+    let v1 : BitVec 32 := BitVec.ofNat 32 (self._data.getD #[]).size
+    if v1.ult «at» then .throws .argumentOutOfRange
+    else .value (v1 - «at»)
 
 /-- `int Diesis.Samples.Reservoir.SpanOfPart(int at, int count)` -/
 def Compiled.Diesis.Samples.Reservoir.SpanOfPart (self : Compiled.Diesis.Samples.Reservoir) («at» count : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate count.toNat 0#32
   if self._data.isNone then
     if (0#32).ult «at» || (0#32 - «at»).ult count then .throws .argumentOutOfRange
-    else .value (BitVec.ofNat 32 (Dotnet.copy #[] «at».toNat v1 (0#32).toNat count.toNat).size)
+    else .value 0#32
   else
-    let v2 : Array (BitVec 32) := self._data.getD #[]
-    let v3 : BitVec 32 := BitVec.ofNat 32 v2.size
-    if v3.ult «at» || (v3 - «at»).ult count then .throws .argumentOutOfRange
-    else .value (BitVec.ofNat 32 (Dotnet.copy v2 «at».toNat v1 (0#32).toNat count.toNat).size)
+    let v1 : BitVec 32 := BitVec.ofNat 32 (self._data.getD #[]).size
+    if v1.ult «at» || (v1 - «at»).ult count then .throws .argumentOutOfRange
+    else .value count
 
 /-- `int Diesis.Samples.Reservoir.NewSpan()` -/
 def Compiled.Diesis.Samples.Reservoir.NewSpan (self : Compiled.Diesis.Samples.Reservoir) : Dotnet.Outcome (BitVec 32) :=
@@ -15788,15 +16521,13 @@ def Compiled.Diesis.Samples.Reservoir.NewSpan (self : Compiled.Diesis.Samples.Re
 
 /-- `int Diesis.Samples.Reservoir.NewPart(int at, int count)` -/
 def Compiled.Diesis.Samples.Reservoir.NewPart (self : Compiled.Diesis.Samples.Reservoir) («at» count : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate count.toNat 0#32
   if self._data.isNone then
     if (0#32).ult «at» || (0#32 - «at»).ult count then .throws .argumentOutOfRange
-    else .value (BitVec.ofNat 32 (Dotnet.copy #[] «at».toNat v1 (0#32).toNat count.toNat).size)
+    else .value 0#32
   else
-    let v2 : Array (BitVec 32) := self._data.getD #[]
-    let v3 : BitVec 32 := BitVec.ofNat 32 v2.size
-    if v3.ult «at» || (v3 - «at»).ult count then .throws .argumentOutOfRange
-    else .value (BitVec.ofNat 32 (Dotnet.copy v2 «at».toNat v1 (0#32).toNat count.toNat).size)
+    let v1 : BitVec 32 := BitVec.ofNat 32 (self._data.getD #[]).size
+    if v1.ult «at» || (v1 - «at»).ult count then .throws .argumentOutOfRange
+    else .value count
 
 /-- `int Diesis.Samples.Reservoir.Turned()` -/
 def Compiled.Diesis.Samples.Reservoir.Turned (self : Compiled.Diesis.Samples.Reservoir) : Dotnet.Outcome (BitVec 32) :=
@@ -15829,12 +16560,9 @@ def Compiled.Diesis.Samples.Reservoir.Letters (self : Compiled.Diesis.Samples.Re
 
 /-- `int Diesis.Samples.Reservoir.LettersFrom(int at)` -/
 def Compiled.Diesis.Samples.Reservoir.LettersFrom (self : Compiled.Diesis.Samples.Reservoir) («at» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 16) := self._name.units
-  let v2 : BitVec 32 := BitVec.ofNat 32 v1.size
-  if v2.ult «at» then .throws .argumentOutOfRange
-  else
-    let v3 : BitVec 32 := v2 - «at»
-    .value (BitVec.ofNat 32 (Dotnet.copy v1 «at».toNat (Array.replicate v3.toNat 0#16) (0#32).toNat v3.toNat).size)
+  let v1 : BitVec 32 := BitVec.ofNat 32 self._name.units.size
+  if v1.ult «at» then .throws .argumentOutOfRange
+  else .value (v1 - «at»)
 
 /-- `int Diesis.Samples.Reservoir.NewMemory()` -/
 def Compiled.Diesis.Samples.Reservoir.NewMemory (self : Compiled.Diesis.Samples.Reservoir) : Dotnet.Outcome (BitVec 32) :=
@@ -15843,15 +16571,13 @@ def Compiled.Diesis.Samples.Reservoir.NewMemory (self : Compiled.Diesis.Samples.
 
 /-- `int Diesis.Samples.Reservoir.NewMemoryPart(int at, int count)` -/
 def Compiled.Diesis.Samples.Reservoir.NewMemoryPart (self : Compiled.Diesis.Samples.Reservoir) («at» count : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate count.toNat 0#32
   if self._data.isNone then
     if (0#32).ult «at» || (0#32 - «at»).ult count then .throws .argumentOutOfRange
-    else .value (BitVec.ofNat 32 (Dotnet.copy #[] «at».toNat v1 (0#32).toNat count.toNat).size)
+    else .value 0#32
   else
-    let v2 : Array (BitVec 32) := self._data.getD #[]
-    let v3 : BitVec 32 := BitVec.ofNat 32 v2.size
-    if v3.ult «at» || (v3 - «at»).ult count then .throws .argumentOutOfRange
-    else .value (BitVec.ofNat 32 (Dotnet.copy v2 «at».toNat v1 (0#32).toNat count.toNat).size)
+    let v1 : BitVec 32 := BitVec.ofNat 32 (self._data.getD #[]).size
+    if v1.ult «at» || (v1 - «at»).ult count then .throws .argumentOutOfRange
+    else .value count
 
 /-- `int Diesis.Samples.Reservoir.AsMemoryLength()` -/
 def Compiled.Diesis.Samples.Reservoir.AsMemoryLength (self : Compiled.Diesis.Samples.Reservoir) : Dotnet.Outcome (BitVec 32) :=
@@ -16242,8 +16968,7 @@ def Compiled.Diesis.Samples.HandedBack.WrittenThroughTheOther (values : Array (B
 def Compiled.Diesis.Samples.HandedBack.AfterAnotherOne («by» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
   let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
   (Compiled.Diesis.Samples.HandedBack.Checked v1).bind fun (_ : Array (BitVec 32)) =>
-    if (1#32).toNat < v1.size then .value ((v1.setIfInBounds (1#32).toNat «by»).getD (1#32).toNat 0#32 + BitVec.ofNat 32 (Array.replicate (1#32).toNat 0#32).size)
-    else .throws .indexOutOfRange
+    .value ((v1.setIfInBounds (1#32).toNat «by»).getD (1#32).toNat 0#32 + 1#32)
 
 /-- `int Diesis.Samples.HandedBack.NullOrTheSame(int[] values)` -/
 def Compiled.Diesis.Samples.HandedBack.NullOrTheSame (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32 × Option (Array (BitVec 32))) :=
@@ -16415,44 +17140,23 @@ def Compiled.Diesis.Samples.Keepers.SumOfBoth (items : Array (BitVec 32)) : Dotn
 
 /-- `int Diesis.Samples.Keepers.WrittenLater(int first, int then)` -/
 def Compiled.Diesis.Samples.Keepers.WrittenLater (first «then» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      (Compiled.Diesis.Samples.Keepsake.new_intArray ((v1.setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat 2#32)).bind fun (r1 : Compiled.Diesis.Samples.Keepsake) =>
-        if (0#32).toNat < r1._items.size then Compiled.Diesis.Samples.Keepsake.get_First { r1 with _items := r1._items.setIfInBounds (0#32).toNat «then» }
-        else .throws .indexOutOfRange
+  (Compiled.Diesis.Samples.Keepsake.new_intArray (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat 2#32)).bind fun (r1 : Compiled.Diesis.Samples.Keepsake) =>
+    if (0#32).toNat < r1._items.size then Compiled.Diesis.Samples.Keepsake.get_First { r1 with _items := r1._items.setIfInBounds (0#32).toNat «then» }
     else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
 
 /-- `int Diesis.Samples.Keepers.WrittenAfterAnExchange(int first, int then)` -/
 def Compiled.Diesis.Samples.Keepers.WrittenAfterAnExchange (first «then» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      let v2 : Array (BitVec 32) := Array.replicate (1#32).toNat 0#32
-      if (0#32).toNat < v2.size then
-        (Compiled.Diesis.Samples.Keepsake.new_intArray (v2.setIfInBounds (0#32).toNat 7#32)).bind fun (r1 : Compiled.Diesis.Samples.Keepsake) =>
-          (Compiled.Diesis.Samples.Keepsake.Exchange r1 ((v1.setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat 2#32)).bind fun (r2 : Compiled.Diesis.Samples.Keepsake) =>
-            if (0#32).toNat < r2._items.size then Compiled.Diesis.Samples.Keepsake.Sum { r2 with _items := r2._items.setIfInBounds (0#32).toNat «then» }
-            else .throws .indexOutOfRange
+  (Compiled.Diesis.Samples.Keepsake.new_intArray ((Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat 7#32)).bind fun (r1 : Compiled.Diesis.Samples.Keepsake) =>
+    (Compiled.Diesis.Samples.Keepsake.Exchange r1 (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat 2#32)).bind fun (r2 : Compiled.Diesis.Samples.Keepsake) =>
+      if (0#32).toNat < r2._items.size then Compiled.Diesis.Samples.Keepsake.Sum { r2 with _items := r2._items.setIfInBounds (0#32).toNat «then» }
       else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
 
 /-- `int Diesis.Samples.Keepers.WrittenAfterACall(int first, int then)` -/
 def Compiled.Diesis.Samples.Keepers.WrittenAfterACall (first «then» : BitVec 32) : Dotnet.Outcome (BitVec 32) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      let v2 : Array (BitVec 32) := Array.replicate (1#32).toNat 0#32
-      if (0#32).toNat < v2.size then
-        (Compiled.Diesis.Samples.Keepsake.new_intArray (v2.setIfInBounds (0#32).toNat 7#32)).bind fun (r1 : Compiled.Diesis.Samples.Keepsake) =>
-          (Compiled.Diesis.Samples.Keepsake.With r1 ((v1.setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat 2#32)).bind fun (r2 : Compiled.Diesis.Samples.Keepsake × Compiled.Diesis.Samples.Keepsake) =>
-            if (1#32).toNat < r2.2._items.size then Compiled.Diesis.Samples.Keepsake.Sum { _items := r2.2._items.setIfInBounds (1#32).toNat «then», Extra := r2.2.Extra }
-            else .throws .indexOutOfRange
+  (Compiled.Diesis.Samples.Keepsake.new_intArray ((Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat 7#32)).bind fun (r1 : Compiled.Diesis.Samples.Keepsake) =>
+    (Compiled.Diesis.Samples.Keepsake.With r1 (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat 2#32)).bind fun (r2 : Compiled.Diesis.Samples.Keepsake × Compiled.Diesis.Samples.Keepsake) =>
+      if (1#32).toNat < r2.2._items.size then Compiled.Diesis.Samples.Keepsake.Sum { _items := r2.2._items.setIfInBounds (1#32).toNat «then», Extra := r2.2.Extra }
       else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
 
 /-- `System.Numerics.BigInteger Diesis.Samples.BigIntegers.Add(System.Numerics.BigInteger a, System.Numerics.BigInteger b)` -/
 def Compiled.Diesis.Samples.BigIntegers.Add (a b : Dotnet.BigInteger) : Dotnet.Outcome Dotnet.BigInteger :=
@@ -16991,12 +17695,7 @@ def Compiled.Diesis.Samples.Dictionaries.ReadsWhatItPut.loop1.loop1 (x1 : Array 
   if x2.slt v1 then
     if x2.toNat < x1.size then .value (.next (x2 + 1#32, x3 + x1.getD x2.toNat 0#32))
     else .throws .indexOutOfRange
-  else
-    let v2 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-    if (0#32).toNat < v2.size then
-      if (1#32).toNat < v2.size then .value (.done (.done ((v2.setIfInBounds (0#32).toNat x3).setIfInBounds (1#32).toNat v1, lines)))
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
+  else .value (.done (.done (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat x3).setIfInBounds (1#32).toNat v1, lines)))
 
 /-- One round of loop 1 in `int[] Diesis.Samples.Dictionaries.ReadsWhatItPut(System.Collections.Generic.IDictionary<string, int[]> lines, int[] values)` -/
 def Compiled.Diesis.Samples.Dictionaries.ReadsWhatItPut.loop1 (values : Array (BitVec 32)) (lines : Array (String × Array (BitVec 32))) (x1 : BitVec 32) (x2 : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32)) (Array (BitVec 32) × Array (String × Array (BitVec 32)))) :=
@@ -17026,10 +17725,8 @@ def Compiled.Diesis.Samples.Dictionaries.EachRound.loop1 (rounds x1 : BitVec 32)
   if x1.slt (rounds &&& 3#32) then
     let v1 : BitVec 32 := x1 + 1#32
     if v1.slt 0#32 then .throws .overflow
-    else
-      let v2 : Array (BitVec 32) := Array.replicate v1.toNat 0#32
-      if x1.toNat < v2.size then .value (.next (v1, lines.push ("round", v2.setIfInBounds x1.toNat rounds)))
-      else .throws .indexOutOfRange
+    else if x1.ult v1 then .value (.next (v1, lines.push ("round", (Array.replicate v1.toNat 0#32).setIfInBounds x1.toNat rounds)))
+    else .throws .indexOutOfRange
   else .value (.done lines)
 
 /-- `void Diesis.Samples.Dictionaries.EachRound(System.Collections.Generic.IDictionary<string, int[]> lines, int rounds)` -/
@@ -17174,10 +17871,7 @@ def Compiled.Diesis.Samples.Dictionaries.Reals.when (prices : Array (String × D
 
 /-- One round of loop 1 in `void Diesis.Samples.Dictionaries.TableOf(System.Collections.Generic.IDictionary<string, System.Collections.Generic.List<int[]>> tables, int n)` -/
 def Compiled.Diesis.Samples.Dictionaries.TableOf.loop1 (n : BitVec 32) (tables : Array (String × Array (Array (BitVec 32)))) (x1 : BitVec 32) (x2 : Array (Array (BitVec 32))) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (Array (BitVec 32))) (Array (String × Array (Array (BitVec 32))))) :=
-  if x1.slt (n &&& 3#32) then
-    let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-    if (1#32).toNat < v1.size then .value (.next (x1 + 1#32, x2.push (v1.setIfInBounds (1#32).toNat (n + x1))))
-    else .throws .indexOutOfRange
+  if x1.slt (n &&& 3#32) then .value (.next (x1 + 1#32, x2.push ((Array.replicate (2#32).toNat 0#32).setIfInBounds (1#32).toNat (n + x1))))
   else .value (.done (tables.push ("table", x2)))
 
 /-- `void Diesis.Samples.Dictionaries.TableOf(System.Collections.Generic.IDictionary<string, System.Collections.Generic.List<int[]>> tables, int n)` -/
@@ -17191,11 +17885,8 @@ def Compiled.Diesis.Samples.Dictionaries.TableOf.when (tables : Array (String ×
 
 /-- `int Diesis.Samples.Dictionaries.Append(System.Collections.Generic.List<int[]> rows, int n)` -/
 def Compiled.Diesis.Samples.Dictionaries.Append (rows : Array (Array (BitVec 32))) (n : BitVec 32) : Dotnet.Outcome (BitVec 32 × Array (Array (BitVec 32))) :=
-  let v1 : Array (BitVec 32) := Array.replicate (3#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    let v2 : Array (BitVec 32) := v1.setIfInBounds (0#32).toNat n
-    .value (v2.getD (0#32).toNat 0#32 + BitVec.ofNat 32 v1.size, (rows.push v2).push (Array.replicate (1#32).toNat 0#32))
-  else .throws .indexOutOfRange
+  let v1 : Array (BitVec 32) := (Array.replicate (3#32).toNat 0#32).setIfInBounds (0#32).toNat n
+  .value (v1.getD (0#32).toNat 0#32 + 3#32, (rows.push v1).push (Array.replicate (1#32).toNat 0#32))
 
 /-- `new Diesis.Samples.Results(int n)` -/
 def Compiled.Diesis.Samples.Results.new (n : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Results :=
@@ -17235,14 +17926,9 @@ def Compiled.Diesis.Samples.Results.Keep.when (self : Compiled.Diesis.Samples.Re
 
 /-- `new Diesis.Samples.Report(int first)` -/
 def Compiled.Diesis.Samples.Report.new (first : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Samples.Report :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      .value {
-        _series := (#[] : Array (String × Array (BitVec 32))).push ("first", (#[] : Array (BitVec 32)).push first),
-        _values := (v1.setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat (first + 1#32) }
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  .value {
+    _series := (#[] : Array (String × Array (BitVec 32))).push ("first", (#[] : Array (BitVec 32)).push first),
+    _values := ((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat first).setIfInBounds (1#32).toNat (first + 1#32) }
 
 /-- `new Diesis.Samples.Report(int first)` for calls in which every dictionary that is written to or asked for a key was made without a comparer of its own -/
 def Compiled.Diesis.Samples.Report.new.when (first : BitVec 32) (_keys : Dotnet.UsualKeys) : Dotnet.Outcome Compiled.Diesis.Samples.Report :=

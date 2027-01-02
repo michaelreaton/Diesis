@@ -496,29 +496,29 @@ internal static class ProposedSpanMore
 
     public static int RefusedRefMemory(ref Memory<int> m) => m.Length;
 
-    public static void RefusedFillSlice(int[] data, int v) => data.AsSpan(1).Fill(v);
+    public static void FillSlice(int[] data, int v) => data.AsSpan(1).Fill(v);
 
-    public static void RefusedCopyIntoSlice(byte[] src, byte[] dst) => ((ReadOnlySpan<byte>)src).CopyTo(dst.AsSpan(1));
+    public static void CopyIntoSlice(byte[] src, byte[] dst) => ((ReadOnlySpan<byte>)src).CopyTo(dst.AsSpan(1));
 
-    public static void RefusedOverlapForwardCopyTo(byte[] data) => data.AsSpan(0, 3).CopyTo(data.AsSpan(1, 3));
+    public static void OverlapForwardCopyTo(byte[] data) => data.AsSpan(0, 3).CopyTo(data.AsSpan(1, 3));
 
-    public static void RefusedOverlapBackwardCopyTo(byte[] data) => data.AsSpan(1, 3).CopyTo(data.AsSpan(0, 3));
+    public static void OverlapBackwardCopyTo(byte[] data) => data.AsSpan(1, 3).CopyTo(data.AsSpan(0, 3));
 
-    public static void RefusedOverlapSliceToWholeCopyTo(byte[] data) => data.AsSpan(1).CopyTo(data.AsSpan());
+    public static void OverlapSliceToWholeCopyTo(byte[] data) => data.AsSpan(1).CopyTo(data.AsSpan());
 
-    public static void RefusedOverlapWholeToSliceCopyTo(byte[] data) => data.AsSpan().CopyTo(data.AsSpan(1));
+    public static void OverlapWholeToSliceCopyTo(byte[] data) => data.AsSpan().CopyTo(data.AsSpan(1));
 
-    public static bool RefusedOverlapSliceToWholeTryCopyTo(byte[] data) => data.AsSpan(1).TryCopyTo(data.AsSpan());
+    public static bool OverlapSliceToWholeTryCopyTo(byte[] data) => data.AsSpan(1).TryCopyTo(data.AsSpan());
 
-    public static void RefusedOverlapMemoryCopyTo(byte[] data) => data.AsMemory(0, 3).CopyTo(data.AsMemory(1, 3));
+    public static void OverlapMemoryCopyTo(byte[] data) => data.AsMemory(0, 3).CopyTo(data.AsMemory(1, 3));
 
-    public static void RefusedOverlapMemorySliceToWhole(byte[] data) => data.AsMemory(1).CopyTo(data.AsMemory());
+    public static void OverlapMemorySliceToWhole(byte[] data) => data.AsMemory(1).CopyTo(data.AsMemory());
 
-    public static void RefusedStringCopyIntoSlice(string text, char[] dst) => text.CopyTo(dst.AsSpan(1));
+    public static void StringCopyIntoSlice(string text, char[] dst) => text.CopyTo(dst.AsSpan(1));
 
     public static ReadOnlyMemory<int> RefusedReturnMemorySlice(int[] data) => data.AsMemory(1);
 
-    public static int RefusedWriteBehindMemorySlice(int[] data)
+    public static int WriteBehindMemorySlice(int[] data)
     {
         ReadOnlyMemory<int> part = data.AsMemory(1);
         data[1] = 9;
@@ -540,11 +540,13 @@ public class SpanMoreTests
 {
     private static readonly string Here = typeof(ProposedSpanMore).Assembly.Location;
 
-    private static void CheckAgrees(string method, object?[][] cases, int expectedThrows = 0)
+    private static void CheckAgrees(string method, object?[][] cases, int expectedThrows = 0, bool asksForDifferentPlaces = false)
     {
-        CodeModels models = CompiledCodeTests.ModelsOf(Here, $"{typeof(ProposedSpanMore).FullName}.{method}");
+        string name = $"{typeof(ProposedSpanMore).FullName}.{method}";
+        CodeModels models = asksForDifferentPlaces ? CompiledCodeTests.ModelsWithConditionsOf(Here, name) : CompiledCodeTests.ModelsOf(Here, name);
         var runner = new ModelRunner(models);
         MethodModel model = models.Methods.Single(m => m.Model.Method.Name == method).Model;
+        Assert.Equal(asksForDifferentPlaces, model.HasConditions);
         MethodBase compiled = typeof(ProposedSpanMore).GetMethod(method)!;
         int thrown = 0;
         foreach (object?[] raw in cases)
@@ -591,6 +593,24 @@ public class SpanMoreTests
         ]);
         CheckAgrees(nameof(ProposedSpanMore.NullArraySpanEdges), [.. Enumerable.Range(0, 17).Select(static i => new object?[] { i })], expectedThrows: 7);
         CheckAgrees(nameof(ProposedSpanMore.EmptySpans), [[]]);
+    }
+
+    [Fact]
+    public void What_is_written_into_a_part_of_an_array_agrees_with_dotnet()
+    {
+        byte[][] sizes = [.. Enumerable.Range(0, 7).Select(static n => Enumerable.Range(1, n).Select(static i => (byte)(i * 11)).ToArray())];
+        object?[][] each = [.. sizes.Select(static s => new object?[] { s })], pairs = [.. sizes.SelectMany(a => sizes.Select(b => new object?[] { a, b }))];
+        CheckAgrees(nameof(ProposedSpanMore.FillSlice), [.. Enumerable.Range(0, 5).Select(static n => new object?[] { Enumerable.Range(0, n).ToArray(), 42 })], expectedThrows: 1);
+        CheckAgrees(nameof(ProposedSpanMore.CopyIntoSlice), pairs, expectedThrows: pairs.Count(static p => ((byte[])p[1]!).Length < ((byte[])p[0]!).Length + 1), asksForDifferentPlaces: true);
+        CheckAgrees(nameof(ProposedSpanMore.OverlapForwardCopyTo), each, expectedThrows: 4);
+        CheckAgrees(nameof(ProposedSpanMore.OverlapBackwardCopyTo), each, expectedThrows: 4);
+        CheckAgrees(nameof(ProposedSpanMore.OverlapSliceToWholeCopyTo), each, expectedThrows: 1);
+        CheckAgrees(nameof(ProposedSpanMore.OverlapWholeToSliceCopyTo), each, expectedThrows: 7);
+        CheckAgrees(nameof(ProposedSpanMore.OverlapSliceToWholeTryCopyTo), each, expectedThrows: 1);
+        CheckAgrees(nameof(ProposedSpanMore.OverlapMemoryCopyTo), each, expectedThrows: 4);
+        CheckAgrees(nameof(ProposedSpanMore.OverlapMemorySliceToWhole), each, expectedThrows: 1);
+        CheckAgrees(nameof(ProposedSpanMore.StringCopyIntoSlice), [["", new char[1]], ["", Array.Empty<char>()], ["ab", new char[2]], ["ab", new char[3]], ["ab", new char[5]]], expectedThrows: 2);
+        CheckAgrees(nameof(ProposedSpanMore.WriteBehindMemorySlice), [.. Enumerable.Range(0, 5).Select(static n => new object?[] { new int[n] })], expectedThrows: 2);
     }
 
     [Fact]
@@ -780,18 +800,7 @@ public class SpanMoreTests
     [InlineData(nameof(ProposedSpanMore.RefusedPinMemory))]
     [InlineData(nameof(ProposedSpanMore.RefusedMemoryOfObjects))]
     [InlineData(nameof(ProposedSpanMore.RefusedRefMemory))]
-    [InlineData(nameof(ProposedSpanMore.RefusedFillSlice), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedCopyIntoSlice), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedOverlapForwardCopyTo), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedOverlapBackwardCopyTo), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedOverlapSliceToWholeCopyTo), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedOverlapWholeToSliceCopyTo), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedOverlapSliceToWholeTryCopyTo), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedOverlapMemoryCopyTo), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedOverlapMemorySliceToWhole), "a part of an array in a method that changes such an array")]
-    [InlineData(nameof(ProposedSpanMore.RefusedStringCopyIntoSlice), "a part of an array in a method that changes such an array")]
     [InlineData(nameof(ProposedSpanMore.RefusedReturnMemorySlice), "a part of an array that is given back")]
-    [InlineData(nameof(ProposedSpanMore.RefusedWriteBehindMemorySlice), "a part of an array in a method that changes such an array")]
     [InlineData(nameof(ProposedSpanMore.RefusedAliasedCopyTo), "two references that may be to one place")]
     [InlineData(nameof(ProposedSpanMore.RefusedNonCharSpanToString))]
     [InlineData(nameof(ProposedSpanMore.RefusedNonCharMemoryToString))]

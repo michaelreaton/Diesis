@@ -48,6 +48,10 @@ The newest come first. Lines about speed are explained in [performance](performa
   struct already was. The rest is code that the C# compiler does not write: in CIL a constructor can also write the 2 itself, and a method can hand over 256 for a `byte`. Where .NET takes the lower bits of a number, the model now takes them too, also for the
   methods of `BigInteger`, `decimal`, `Int128`, `UInt128` and `Math`. A number that does not fit and is put into an `object`, a `bool` with a byte that is neither 0 nor 1, a `long` that is
   given for a smaller number, and a constant that is used as a field have no model.
+- **An array where a list belongs.** An array, a list, a span, a `Memory<T>` and a dictionary are all an array in a model. In CIL that the C# compiler does not write, a method can hand an array to a parameter for a list. .NET then reads the
+  array as if it were a list, and the model gave the length of the array. The same went for a span or memory in place of an array. Where a method hands on one of these five, keeps it, gives it back or calls something on it, Diesis now compares
+  the types, and refuses the method when they do not fit. The guide names [the places where it does not compare them yet](../proving/docs/compiled-code.md#spans). A write through a `ReadOnlySpan<T>` is refused as well: it can end
+  the process when a text or a table of the program is behind it, and C# has no such write without `Unsafe` or `MemoryMarshal`.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
@@ -63,6 +67,8 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   other two are an unknown function. Theorems say that all elements are still there and that none stands before a smaller one. We compared .NET 10 and 11 with a stable
   sort, in eight settings with 2,077,992 calls each. An order of texts is refused, because each culture has its own
   ([142](https://github.com/michaelreaton/Diesis/issues/142)).
+- Writes through a part of an array, as in `BinaryPrimitives.WriteUInt32BigEndian(to.AsSpan(at), n)`, and loops that go on with the rest of a span or memory, as in
+  `rest = rest[1..]` ([250](https://github.com/michaelreaton/Diesis/issues/250)). The array may be null. A part of a `string` that a loop has cut can be given back.
 
 **Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
 file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,

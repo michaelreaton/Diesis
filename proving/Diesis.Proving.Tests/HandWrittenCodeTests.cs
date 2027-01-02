@@ -391,7 +391,7 @@ public sealed class HandWrittenCodeTests
         }, (path, _) =>
         {
             if (type.IsArray) Assert.Contains("Option.none", CompiledCodeTests.ModelsOf(path, "User.None").Write(), StringComparison.Ordinal);
-            else Assert.Equal("a result that is null", Reason(path, "User.None"));
+            else Assert.Equal("a value of another type than its variable", Reason(path, "User.None"));
         });
 
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>
@@ -418,7 +418,7 @@ public sealed class HandWrittenCodeTests
             MethodInfo SortOf(Type type) => type.GetMethods().Single(static m => m.Name == "Sort" && m.GetGenericArguments().Length == 1 && m.GetParameters().Length == 1).MakeGenericMethod(sorted);
         }, (path, loaded) =>
         {
-            Assert.Equal("a value of another type than its place", Reason(path, "User.Use"));
+            Assert.Equal("a value of another type than its variable", Reason(path, "User.Use"));
             if (elements != typeof(int) || isOfSpan) return;
             int[] given = [2, 1, 4, 3];
             loaded.GetType("User")!.GetMethod("Use")!.Invoke(null, [given]);
@@ -731,8 +731,8 @@ public sealed class HandWrittenCodeTests
             user.CreateType();
         }, (path, loaded) =>
         {
-            foreach (string name in (string[])["Wide", "Text", "Exact", "Root", "OnNull"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
-            foreach (string name in (string[])["OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("arithmetic with objects", Reason(path, "User." + name));
+            foreach (string name in (string[])["Text", "Exact", "Root"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
+            foreach (string name in (string[])["Wide", "OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("a value of another type than its variable", Reason(path, "User." + name));
             // On x64 .NET refuses the three numbers that are made of an Int128 as well. On Arm64 it runs them, so what they give depends on the processor.
             foreach (string name in (string[])["OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"])
             {
@@ -875,7 +875,7 @@ public sealed class HandWrittenCodeTests
         return method;
     }
 
-    private static void Write(ILGenerator code, IEnumerable<object> instructions)
+    internal static void Write(ILGenerator code, IEnumerable<object> instructions)
     {
         foreach (object one in instructions)
         {

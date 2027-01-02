@@ -48,7 +48,7 @@ internal sealed partial class MethodTranslator
         int parameter = place.Variable - _parameters.Count - _localTypes.Length;
         if (parameter < 0 || parameter >= _parameters.Count) return null;
         ModelType type = TypeOfPlace(_parameters[parameter]);
-        foreach (PlaceStep step in place.Path) type = step.Index is null && !type.IsOptional ? type.Parts[step.Field].Type : type.Element!;
+        foreach (PlaceStep step in place.Path) type = step.In(type);
         return type;
     }
 
@@ -68,7 +68,8 @@ internal sealed partial class MethodTranslator
     /// <param name="isField">Whether a field gets another array or object. Then this one is not written into, but the object that has the field is.</param>
     private void NoteWrite(ModelPlace place, bool isField)
     {
-        if (!_writes.Contains((place, isField))) _writes.Add((place, isField));
+        // What is written to a part of an array is written to the array.
+        if (!_writes.Contains((place.Shown, isField))) _writes.Add((place.Shown, isField));
     }
 
     /// <summary>Where the caller has what a called method writes into or gives back.</summary>
@@ -142,7 +143,7 @@ internal sealed partial class MethodTranslator
             for (int i = start; i < place.Path.Length; i++)
             {
                 PlaceStep step = place.Path[i];
-                type = step.Index is null && !type.IsOptional ? type.Parts[step.Field].Type : type.Element!;
+                type = step.In(type);
                 if (type.IsReference && !(isField && i == place.Path.Length - 1)) whole = i + 1;
             }
             if (place.Path.Take(whole).Any(static s => s.Index is not null)) throw Refuse("a change of an object in an array");
@@ -158,12 +159,23 @@ internal sealed partial class MethodTranslator
         {
             if (given[written.Parameter] is not { } argument || argument == _null) continue;
             ModelPlace place = InArgument(written, argument.Place ?? throw Refuse("a change in an object that does not change"), state);
+            RequireWritable(place, state, instruction);
             // What has another value is asked about when it is written here. This is another object with the same content, after which nothing has another value.
             if (!model.Written.Contains(written.Parameter)) RequireNothingReplaced(callee, place, TypeKnown(model, written), state, instruction);
             NoteChange(place, state);
             NoteWrite(place, isField: false);
-            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && argument.Place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place);
+            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && argument.Place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place.Shown);
         }
+    }
+
+    /// <summary>
+    /// Nobody writes into a text or a table of the code, and nobody through a <c>ReadOnlySpan&lt;T&gt;</c>: what is behind one may be known only to the one who made it. C# has no other word for such a write than <c>Unsafe</c> and
+    /// <c>MemoryMarshal</c>. An empty one has no place to write to.
+    /// </summary>
+    private void RequireWritable(ModelPlace place, CodeState state, CilInstruction instruction)
+    {
+        if (_immutableArrays.Contains(place.Variable) && _values.Length(state.Variable(place.Variable)!) is var length && !(length.IsLiteral && length.Literal == 0)) throw Refuse("a change in a text or in a table of the code", instruction);
+        if (place.IsReadOnly) throw Refuse("a change through a ReadOnlySpan", instruction);
     }
 
     /// <summary>As what a method knows the array or object that it writes into. That can be a base class of what the caller has. Null when the model does not say it.</summary>

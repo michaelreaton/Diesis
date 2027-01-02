@@ -111,6 +111,8 @@ internal static class TwoPlaces
     public static int OfAnObjectThatMayBeNull(Halves? halves, int[]? into) { if (halves?.Upper is null || into is null) return -1; return Helpers.IntoIfGiven(halves.Upper, into); }
     public static int OfAFieldThatGoesOn(Halves halves, int[]? into) => Helpers.IntoIfGiven(halves.Upper, into);
     public static int[]? OrNull(int[] from, int[] into) { if (into.Length < from.Length) return null; Helpers.Into(from, into); return new int[from.Length]; }
+    public static void PartOfTheOther(int[] from, int i, int[] into, int j, int n) => from.AsSpan(i, n).CopyTo(into.AsSpan(j));
+    public static int AnotherForAParameter(int[] a, int[] b) { a[0] = 1; a = b; a[0] = 2; return a[0]; }
     public static Stamp? StampOrNull(ref int a, ref int b) { Helpers.Exchange(ref a, ref b); return a > b ? new Stamp(a, b) : null; }
 }
 
