@@ -146,6 +146,10 @@ internal sealed class MemoryLayout
         => IsUnknown ? throw new NotModeledException($"what stands in {Type.Text}, which is in a library whose file is not there")
             : !IsStruct ? IsObject || (IsPlace && !IsPointer) : Times is not null ? First!.HasReferences : Fields.Values.Any(static f => f.Layout.HasReferences);
 
+    /// <summary>The types that its fields say for the references to places in it, one after the other.</summary>
+    public IEnumerable<CilType> PlaceTypes
+        => IsPlace ? [Type] : !HasPlaces ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.PlaceTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.PlaceTypes);
+
     /// <summary>The types that its fields say for the objects in it, one after the other.</summary>
     public IEnumerable<CilType> ObjectTypes
         => IsObject ? [Type] : !Cells.Contains(ObjectCell) ? [] : Times is { } times ? Enumerable.Repeat(Fields.Values.Single().Layout.ObjectTypes, times).SelectMany(static t => t) : Fields.Values.OrderBy(static f => f.First).SelectMany(static f => f.Layout.ObjectTypes);

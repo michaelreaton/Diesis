@@ -67,7 +67,8 @@ internal sealed partial class MemoryTranslator
         }
         if (from.IsBytes && to.IsBytes ? from.Leaves.Select(static l => (l.Kind, l.Width, l.Offset)).SequenceEqual(to.Leaves.Select(static l => (l.Kind, l.Width, l.Offset))) : isAlike)
         {
-            if (from.HasPlaces && from.HasReferences && from != to) throw t.Refuse("a reference to a place as one of another type", call.Instruction);
+            // Whoever gets the value reads at such a place what the other type says.
+            if (from.HasReferences && !from.PlaceTypes.Zip(to.PlaceTypes).All(p => t.LeadToOne(p.First, p.Second, call.Instruction))) throw t.Refuse("a reference to a place as one of another type", call.Instruction);
             // An object of another class would be taken for what it is not.
             if (!from.ObjectTypes.Select(static o => o.Text).SequenceEqual(to.ObjectTypes.Select(static o => o.Text)) && !t.AskForTypes(leaves, to, call.Instruction, state, ref at)) return;
             Push(state, t.OnStack(to, leaves, call.Instruction) with { Source = source });
@@ -91,6 +92,11 @@ internal sealed partial class MemoryTranslator
         }
         Push(state, t.OnStack(to, parts, call.Instruction) with { Source = source });
     }
+
+    /// <summary>Whether the same stands at two places, whatever their types say: the types are one, or both are nothing but bytes, and as many.</summary>
+    private bool LeadToOne(CilType one, CilType other, CilInstruction instruction)
+        => CodeLibrary.IsOne(one, other)
+            || (one.Element is { } a && other.Element is { } b && LayoutOf(a, instruction) is { IsBytes: true } x && LayoutOf(b, instruction) is { IsBytes: true } y && x.Size == y.Size);
 
     /// <summary>Some bytes of a number as a part of a value.</summary>
     /// <param name="all">The number.</param>

@@ -33,6 +33,8 @@ public class MemoryRunTests
         ["Tasks.AwaitsFault(string)"] = "Nobody knows what virtual string System.Exception.get_Message() does.",
         ["Tasks.Cancels(int)"] = "Nobody knows what virtual void System.Threading.ContextCallback.Invoke(object) does.",
         ["Tasks.Runs(int)"] = "Nobody knows what virtual void System.Threading.Tasks.TaskScheduler.QueueTask(System.Threading.Tasks.Task) does.",
+        // What a caller has put into the array need not be texts.
+        ["TakenForAnother.WordsOf(object[], int)"] = "a reference to a place as one of another type",
         ["DelegatesAsValues.TakenAway(bool)"] = "Nobody knows what virtual bool object.Equals(object) does.",
         // The random bytes of the system.
         ["Asked.OfGuid()"] = "a number that only the system knows decides on the way",
