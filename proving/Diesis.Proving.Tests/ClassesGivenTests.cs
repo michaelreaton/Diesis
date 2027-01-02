@@ -94,6 +94,7 @@ public sealed class ClassesGivenTests : IDisposable
     [InlineData("OfMade", "null, One, Three, Two")]
     [InlineData("OfField", "null, One, Three")]
     [InlineData("Row.First", "null, Three, Two")]
+    [InlineData("Turned.Last", "null, One, Two")]
     [InlineData("OfFilled", "?")]
     [InlineData("OfSpan", "?")]
     [InlineData("BehindFirst", "?")]
