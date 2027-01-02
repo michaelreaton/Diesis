@@ -1150,6 +1150,70 @@ public sealed class HandWrittenCodeTests
         Assert.True(new ModelRunner(models).Agrees(model, given, result, exception, out string ends), $"{name}({string.Join(", ", input)}): the model {ends}, and .NET {exception ?? result?.ToString()}");
     }
 
+    /// <summary>A name of an enum has no more than 1,023 characters in C#, and as many as one likes in CIL. In code, such a value is a number, which is short.</summary>
+    [Theory]
+    [InlineData(20, null)]
+    [InlineData((1 << 20) + 1, "a new text of any length where the end of the memory is caught")]
+    public void A_number_is_as_long_as_the_enum_with_which_it_is_written(int length, string? construct)
+        => Check(module =>
+        {
+            EnumBuilder names = module.DefineEnum("Names", TypeAttributes.Public, typeof(int));
+            names.DefineLiteral(new string('n', length), 1);
+            Type created = names.CreateType();
+            MethodInfo append = typeof(DefaultInterpolatedStringHandler).GetMethods().Single(static m => m is { Name: "AppendFormatted", IsGenericMethodDefinition: true } && m.GetParameters().Length == 1).MakeGenericMethod(created);
+
+            TypeBuilder fault = module.DefineType("Fault", TypeAttributes.Public | TypeAttributes.Sealed, typeof(Exception));
+            ConstructorBuilder constructor = fault.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+            ILGenerator code = constructor.GetILGenerator();
+            LocalBuilder text = code.DeclareLocal(typeof(DefaultInterpolatedStringHandler));
+            code.Emit(OpCodes.Ldarg_0);
+            WriteName(code, text, OpCodes.Ldarg_1);
+            code.Emit(OpCodes.Call, typeof(Exception).GetConstructor([typeof(string)])!);
+            code.Emit(OpCodes.Ret);
+            fault.CreateType();
+
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            Catch("Use", code =>
+            {
+                WriteName(code, code.DeclareLocal(typeof(DefaultInterpolatedStringHandler)), OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Newobj, typeof(ArgumentException).GetConstructor([typeof(string)])!);
+            });
+            Catch("UseInAnException", code =>
+            {
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Newobj, constructor);
+            });
+            user.CreateType();
+
+            void WriteName(ILGenerator code, LocalBuilder text, OpCode number)
+                => Write(code, [(OpCodes.Ldloca, text), OpCodes.Ldc_I4_0, OpCodes.Ldc_I4_1, (OpCodes.Call, typeof(DefaultInterpolatedStringHandler).GetConstructor([typeof(int), typeof(int)])!),
+                    (OpCodes.Ldloca, text), number, (OpCodes.Call, append), (OpCodes.Ldloca, text), (OpCodes.Call, typeof(DefaultInterpolatedStringHandler).GetMethod("ToStringAndClear")!)]);
+
+            void Catch(string name, Action<ILGenerator> make)
+            {
+                ILGenerator code = user.DefineMethod(name, Shared, typeof(int), [typeof(int)]).GetILGenerator();
+                LocalBuilder result = code.DeclareLocal(typeof(int));
+                code.BeginExceptionBlock();
+                make(code);
+                code.Emit(OpCodes.Throw);
+                foreach ((Type type, OpCode number) in ((Type, OpCode)[])[(typeof(OutOfMemoryException), OpCodes.Ldc_I4_2), (typeof(Exception), OpCodes.Ldc_I4_1)])
+                {
+                    code.BeginCatchBlock(type);
+                    Write(code, [OpCodes.Pop, number, (OpCodes.Stloc, result)]);
+                }
+                code.EndExceptionBlock();
+                Write(code, [(OpCodes.Ldloc, result), OpCodes.Ret]);
+            }
+        }, (path, loaded) =>
+        {
+            foreach (string method in (string[])["Use", "UseInAnException"])
+            {
+                Assert.Equal(1, Run(loaded, method, 1));
+                if (construct is null) Assert.NotEmpty(CompiledCodeTests.ModelsOf(path, "User." + method).Methods);
+                else Assert.Equal(construct, Reason(path, "User." + method));
+            }
+        });
+
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)
     {
         MethodBuilder method = type.DefineMethod(name, attributes, gives, takes);

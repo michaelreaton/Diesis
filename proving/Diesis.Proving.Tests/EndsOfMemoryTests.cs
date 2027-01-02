@@ -9,6 +9,7 @@ using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Resources;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -30,7 +31,7 @@ public partial class EndsOfMemoryTests(Xunit.Abstractions.ITestOutputHelper outp
     {
         (int methods, int failed) = IgnoringCaseTests.CompareWithDotnet(Samples, optimized, output);
         // Four of them are called by others.
-        Assert.Equal(47, methods);
+        Assert.Equal(52, methods);
         Assert.True(failed > 50, $"{failed} runs with an exception");
     }
 
@@ -95,6 +96,25 @@ public partial class EndsOfMemoryTests(Xunit.Abstractions.ITestOutputHelper outp
     [InlineData("SaysANameOfAStruct", Text)]
     [InlineData("JoinsBesideAPart", Text)]
     [InlineData("SaysAPart", Text)]
+    [InlineData("WritesForNobody", Text)]
+    [InlineData("TakesTheArrayOfASpan", Array)]
+    [InlineData("TakesTheArrayOfASpanOfNumbers", Array)]
+    [InlineData("TakesTheArrayOfAPartOfASpan", Array)]
+    [InlineData("TakesTheArrayOfAChangedSpan", Array)]
+    [InlineData("TakesTheArrayOfAChangedPart", Array)]
+    [InlineData("TakesTheArrayOfWhatOthersChanged", Array)]
+    [InlineData("TakesTheArrayOfWhatIsGivenBack", Array)]
+    [InlineData("TakesTheArrayOfOneOfTwo", Array)]
+    [InlineData("TakesTheArrayInRounds", Array)]
+    [InlineData("CallsForTheArrayOfASpan", Call)]
+    [InlineData("TakesTheArrayOfAGivenMemory", Array)]
+    [InlineData("TakesTheArrayOfAGivenMemoryOfNumbers", Array)]
+    [InlineData("TakesTheArrayOfAPartOfAMemory", Array)]
+    [InlineData("TakesTheArrayOfTheSpanOfAMemory", Array)]
+    [InlineData("TakesTheArrayOfAMemoryInAField", Array)]
+    [InlineData("TakesTheArrayOfAMemoryInAnArray", Array)]
+    [InlineData("TakesTheTextOfAMemory", Text)]
+    [InlineData("CallsForTheArrayOfAMemory", Call)]
     [InlineData("MakesZeros", Array)]
     [InlineData("MakesAList", Array)]
     [InlineData("MakesADictionary", Array)]
@@ -122,6 +142,31 @@ public partial class EndsOfMemoryTests(Xunit.Abstractions.ITestOutputHelper outp
         Type refused = LoadedCopies.New("ends of memory").LoadFromAssemblyPath(CompiledCodeSupport.Samples(true)).GetType(Samples + "+Refused", throwOnError: true)!;
         string[] there = [.. refused.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly).Select(static m => m.Name)];
         Assert.Equal(there.Order(StringComparer.Ordinal), asked.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>Nothing is read from there: .NET looks at the length first.</summary>
+    [Fact]
+    public void A_span_and_a_memory_can_have_more_elements_than_an_array()
+    {
+        byte one = 0;
+        Assert.Throws<OutOfMemoryException>(() => MemoryMarshal.CreateReadOnlySpan(ref one, System.Array.MaxLength + 1).ToArray());
+        ReadOnlyMemory<byte> memory = new LongerThanAnArray().Memory;
+        Assert.Equal(System.Array.MaxLength + 1, memory.Length);
+        Assert.Throws<OutOfMemoryException>(() => memory.ToArray());
+    }
+
+    /// <summary>A memory that nobody can read: only its length counts here.</summary>
+    private sealed class LongerThanAnArray : System.Buffers.MemoryManager<byte>
+    {
+        private readonly byte[] _one = new byte[1];
+
+        public override Span<byte> GetSpan() => MemoryMarshal.CreateSpan(ref _one[0], System.Array.MaxLength + 1);
+
+        public override System.Buffers.MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin() { }
+
+        protected override void Dispose(bool disposing) { }
     }
 
     /// <summary>So many characters a model counts for a number or a date, whatever the culture is.</summary>

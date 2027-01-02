@@ -178,7 +178,7 @@ internal sealed partial class MethodTranslator
                     stack.Add(new Given(Origin.Variable, types[Local(instruction)], Number: Local(instruction)));
                     return;
                 case ILOpCode.Ldarg or ILOpCode.Ldarg_s or (>= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3):
-                    stack.Add(CilStack.ArgumentOf(instruction) is > 0 and { } number ? new Given(Origin.Value, Argument(instruction), Most: most[number - 1]) : new Given(Origin.This));
+                    stack.Add(CilStack.ArgumentOf(instruction) is > 0 and { } number ? OfArgument(Argument(instruction), most[number - 1]) : new Given(Origin.This));
                     return;
                 case ILOpCode.Ldloc or ILOpCode.Ldloc_s or (>= ILOpCode.Ldloc_0 and <= ILOpCode.Ldloc_3):
                     stack.Add(locals[Local(instruction)] is var there && (there.Origin == Origin.This || IsPlain(there)) ? there : throw Other("a variable that is read before it is written"));
@@ -388,6 +388,9 @@ internal sealed partial class MethodTranslator
 
         CilType Argument(CilInstruction instruction)
             => CilStack.ArgumentOf(instruction) is > 0 and { } number && number <= constructor.Signature.ParameterTypes.Length && constructor.Signature.ParameterTypes[number - 1] is var type && !IsInterpolatedStringHandler(type) ? type : throw Other("another argument");
+
+        // A number is as long as the type says with which it is written. That can be an enum with long names.
+        static Given OfArgument(CilType type, int most) => new(Origin.Value, type, Most: IsReference(type) ? most : null);
 
         CilType Named(CilInstruction instruction) => CodeTypes.AsInSignature(CilMethod.TypeAt(constructor.Assembly, CilStack.TokenOf(instruction), CilContext.None));
 

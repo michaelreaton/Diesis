@@ -590,17 +590,34 @@ internal sealed partial class MethodTranslator
         ModelValue made = state.Stack[^1];
         if (made.Place is { } place && (made.Type != ModelType.Address || state.Variable(place.Variable) is null)) return;
         if (made.Place is { } at) made = _values.At(state.Variable(at.Variable)!, at.Path.AsSpan());
-        if (made.Type.Kind == ModelTypeKind.Array || IsCharacters(made)) RequireRoom(HasFew(made) || IsNoLonger(made), AnyLength, instruction);
+        if (made.Type.Kind == ModelTypeKind.Array || IsCharacters(made)) RequireRoom(HasFew(made) || IsOfOneArray(made, isThere: false), AnyLength, instruction);
     }
 
-    /// <summary>Whether an array or a text is one that was there, or has as many elements as one that was there, or some of them in a row.</summary>
-    private static bool IsNoLonger(ModelValue value) => value.Operation switch
+    /// <summary>
+    /// Whether these are the elements of one array, list or text that is there, or some of them in a row, so that there are no more than .NET allows. A span or a memory that the method was given, or got from somewhere, can show what is no
+    /// array, and have more elements than any array: its <c>ToArray</c> ends with an <c>OutOfMemoryException</c>. So a parameter, a field or an element has to be a text, or the code has to say that it is an array or a list.
+    /// </summary>
+    /// <param name="value">The elements.</param>
+    /// <param name="isThere">Whether a variable, a span or a memory had them before. Then those of two texts one behind the other are a text or list that .NET has made. Otherwise this may be what makes it.</param>
+    private bool IsOfOneArray(ModelValue value, bool isThere) => value.Operation switch
     {
-        ModelOperation.Variable or ModelOperation.Part or ModelOperation.Element or ModelOperation.Content => true,
-        ModelOperation.Units or ModelOperation.TextOf or ModelOperation.SetElement or ModelOperation.Fill or ModelOperation.Reverse => IsNoLonger(value.Arguments[0]),
-        ModelOperation.Select => IsNoLonger(value.Arguments[1]) && IsNoLonger(value.Arguments[2]),
-        ModelOperation.Copy => value.Arguments is [var from, _, { Operation: ModelOperation.NewArray } made, { IsLiteral: true, Literal: var at }, var many] && at == 0 && made.Arguments[0] == many && IsNoLonger(from),
+        ModelOperation.Variable or ModelOperation.Part or ModelOperation.Element => value.Type == ModelType.Characters || (TypeInCode(value) is { } type && (type.Kind == CilTypeKind.Array || CodeTypes.ElementOfList(type) is not null)),
+        ModelOperation.Constant => true,
+        ModelOperation.Content or ModelOperation.Units or ModelOperation.TextOf or ModelOperation.SetElement or ModelOperation.Fill or ModelOperation.Reverse => IsOfOneArray(value.Arguments[0], isThere),
+        ModelOperation.Append or ModelOperation.Push => isThere,
+        ModelOperation.Select => IsOfOneArray(value.Arguments[1], isThere) && IsOfOneArray(value.Arguments[2], isThere),
+        ModelOperation.Copy => value.Arguments is [var from, _, { Operation: ModelOperation.NewArray } made, { IsLiteral: true, Literal: var at }, var many] && at == 0 && made.Arguments[0] == many && IsOfOneArray(from, isThere),
         _ => false,
+    };
+
+    /// <summary>The type that the code gives to a parameter, to a field of something, or to an element of an array or a list. For everything else nobody has said it.</summary>
+    private CilType? TypeInCode(ModelValue value) => value.Operation switch
+    {
+        ModelOperation.Variable => _parameterOf.TryGetValue(value, out int number) ? _parameters[number].Type : null,
+        ModelOperation.Part => value.Arguments[0].Type.Record is not null ? value.Arguments[0].Type.Parts[(int)value.Literal].Code : null,
+        ModelOperation.Element => TypeInCode(value.Arguments[0]) is { } all ? all.Kind == CilTypeKind.Array ? all.Element : CodeTypes.ElementOfList(all) ?? CodeTypes.ElementShown(all) : null,
+        ModelOperation.Content or ModelOperation.SetElement or ModelOperation.Reverse => TypeInCode(value.Arguments[0]),
+        _ => null,
     };
 
     private void RequireRoom(MethodModel model, CilInstruction instruction)

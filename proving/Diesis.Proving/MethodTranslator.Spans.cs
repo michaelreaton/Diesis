@@ -453,10 +453,13 @@ internal sealed partial class MethodTranslator
                 return PartOf(Self(), start, count, selfType, instruction, state, ref place);
             }
             case ("ToArray", 0):
-                NeedsNoRoom();
-                Make(Read(state, Self(), instruction), returns, instruction, state);
+            {
+                ModelValue content = Read(state, Self(), instruction);
+                RequireRoom(HasFew(content) || IsOfOneArray(content, isThere: true), AnyLength, instruction);
+                Make(content, returns, instruction, state);
                 NoteExactType(state);
                 return true;
+            }
             case ("ToString", 0) when selfElem.Is(PrimitiveTypeCode.Char):
                 PushText(Read(state, Self(), instruction), state, instruction);
                 return true;

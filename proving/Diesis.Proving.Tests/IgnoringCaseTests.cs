@@ -60,6 +60,7 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
     ];
     private static readonly char[] Chars = ['a', 'A', 'b', 'i', 'I', 'k', 's', '[', '{', '@', '`', '0', '\0', '\u00e9', '\u00c9', '\u0130', '\u0131', '\u017f', '\u212a', '\u00b5', '\u039c', '\ud801', '\udc28', '\udc00', '\uffff'];
     private static readonly int[][] Counters = [[0], [1], [2]];
+    private static readonly int[][][] Rows = [[], [[0]], [[1], []], [[1, 2], [3, 4, 5], [6]]];
     private static readonly int[] Numbers = [0, 1, 2, 3, 4, 5, 16, 17, 18, 80, -1, -2, int.MinValue];
 
     [Theory]
@@ -86,9 +87,8 @@ public class IgnoringCaseTests(Xunit.Abstractions.ITestOutputHelper output)
         foreach ((MethodModel model, _) in models.Methods.Where(m => m.Model.Method.Assembly.Path == path))
         {
             MethodBase compiled = CompiledCodeSupport.Loaded(loaded, model.Method);
-            Type[] types = [.. compiled.GetParameters().Select(static p => p.ParameterType)];
-            object?[][] values = [.. types.Select(t => t == typeof(string) ? Texts : t == typeof(char) ? [.. Chars.Cast<object?>()] : t == typeof(int) ? [.. Numbers.Cast<object?>()]
-                : t == typeof(bool) ? [true, false] : t == typeof(int[]) ? Counters : Lists(random))];
+            object?[][] values = [.. CompiledCodeSupport.LeavesOf(model, compiled).Select(t => t == typeof(string) ? Texts : t == typeof(char) ? [.. Chars.Cast<object?>()] : t == typeof(int) ? [.. Numbers.Cast<object?>()]
+                : t == typeof(bool) ? [true, false] : t == typeof(int[]) ? Counters : t == typeof(int[][]) ? Rows : Lists(random))];
             methods++;
             long all = values.Aggregate(1L, static (product, v) => product * v.Length);
             for (long i = 0; i < Math.Min(all, RunsOfEach); i++)

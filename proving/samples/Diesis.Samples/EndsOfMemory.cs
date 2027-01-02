@@ -180,6 +180,18 @@ internal struct NamedRow
     public int Row;
 }
 
+/// <summary>An object with a memory in it. What the memory shows can be anywhere.</summary>
+internal sealed class KeepsAMemory(ReadOnlyMemory<byte> bytes)
+{
+    public readonly ReadOnlyMemory<byte> Bytes = bytes;
+}
+
+/// <summary>An object with an array in it.</summary>
+internal sealed class KeepsRows(int[] rows)
+{
+    public readonly int[] Rows = rows;
+}
+
 /// <summary>Two numbers.</summary>
 internal struct RowAndPart
 {
@@ -379,6 +391,37 @@ internal static class EndsOfMemory
         catch (Exception) { return -1; }
     }
 
+    public static int TakesTheArrayOfAnArray(int[] rows, int from)
+    {
+        try { return rows.AsSpan().ToArray().Length + rows.AsSpan(from).ToArray().Length + rows.AsMemory(1).ToArray().Length + rows.AsMemory().Span.ToArray().Length; }
+        catch (Exception) { return -1; }
+    }
+
+    public static int TakesTheArrayOfAText(string a, int from)
+    {
+        try { return a.AsSpan(from).ToArray().Length + a.AsSpan()[from..].ToArray().Length; }
+        catch (Exception) { return -1; }
+    }
+
+    public static int TakesTheArrayOfAMemory(int[] rows, int from)
+    {
+        ReadOnlyMemory<int> memory = rows;
+        try { return memory[from..].ToArray().Length + memory.Span[from..].ToArray().Length; }
+        catch (Exception) { return -1; }
+    }
+
+    public static int TakesTheArrayOfAField(KeepsRows kept, int from)
+    {
+        try { return kept.Rows.AsSpan(from).ToArray().Length + kept.Rows.AsMemory().ToArray().Length; }
+        catch (Exception) { return -1; }
+    }
+
+    public static int TakesTheArrayOfAnElement(int[][] all, int at)
+    {
+        try { return all[at].AsSpan(1).ToArray().Length + all[at].AsMemory().ToArray().Length; }
+        catch (Exception) { return -1; }
+    }
+
     // ---- messages that are made of short texts and numbers --------------------------------
 
     public static int SaysANumber(int row)
@@ -498,18 +541,18 @@ internal static class EndsOfMemory
 
     // ---- beside structs that are filled field by field, and parts of arrays ---------------
 
-    private static void Divide(out RowAndPart rows, int a, int by)
+    private static void Split(out RowAndPart rows, int a, int by)
     {
         rows.First = a;
-        rows.Second = a / by;
+        rows.Second = a ^ by;
     }
 
     public static int FillsAStruct(int a, int by)
     {
         try
         {
-            Divide(out RowAndPart rows, a, by);
-            return rows.First - rows.Second;
+            Split(out RowAndPart rows, a, by);
+            return 10 / (rows.First - rows.Second);
         }
         catch (Exception) { return -1; }
     }
@@ -752,6 +795,19 @@ internal static class EndsOfMemory
 
         public static int ThrowsWithLongNames(int which) { try { throw new RepeatsLongNamesException(which); } catch (RepeatsLongNamesException) { return 1; } catch (Exception) { return 2; } }
 
+        // What was added is there, whether somebody asks for the text or not.
+        public static int WritesForNobody(string name)
+        {
+            try
+            {
+                var text = new DefaultInterpolatedStringHandler(0, 0);
+                text.AppendFormatted(name);
+                text.AppendFormatted(name);
+                return 1;
+            }
+            catch (OutOfMemoryException) { return 2; }
+        }
+
         // Beside a struct with a text in it, and a part of an array.
         public static int JoinsInAStruct(string a, string b) { try { NamedRow row = default; row.Name = a + b; row.Row = 1; return row.Name.Length + row.Row; } catch (Exception) { return -1; } }
         public static int SaysANameOfAStruct(string name, int row) { NamedRow named = default; named.Name = name; named.Row = row; try { throw new ArgumentException("no " + named.Name); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
@@ -808,6 +864,32 @@ internal static class EndsOfMemory
             catch (ArgumentException) { return 1; }
             catch (Exception) { return 2; }
         }
+
+        // A span can show memory that is no array, and have more elements than an array can have.
+        private static int LengthOfTheArray(ReadOnlySpan<byte> bytes) => bytes.ToArray().Length;
+        private static ReadOnlySpan<byte> Same(ReadOnlySpan<byte> bytes) => bytes;
+        private static void Mark(Span<int> rows) => rows[0] = 7;
+        public static int TakesTheArrayOfASpan(ReadOnlySpan<byte> bytes) { try { return bytes.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfASpanOfNumbers(ReadOnlySpan<int> rows) { try { return rows.ToArray().Length; } catch (Exception) { return -1; } }
+        public static int TakesTheArrayOfAPartOfASpan(ReadOnlySpan<byte> bytes, int from) { try { return bytes[from..].ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfAChangedSpan(Span<int> rows) { try { rows[0] = 7; return rows.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfAChangedPart(Span<int> rows, int from) { try { Span<int> rest = rows[from..]; rest[0] = 7; return rest.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfWhatOthersChanged(Span<int> rows) { try { Mark(rows); return rows.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfWhatIsGivenBack(ReadOnlySpan<byte> bytes) { try { return Same(bytes).ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfOneOfTwo(ReadOnlySpan<byte> bytes, byte[] others, bool isFirst) { try { return (isFirst ? bytes : others).ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayInRounds(ReadOnlySpan<byte> bytes, int rounds) { int sum = 0; try { for (int i = 0; i < (rounds & 7); i++) sum += bytes.ToArray().Length; return sum; } catch (OutOfMemoryException) { return -1; } }
+        public static int CallsForTheArrayOfASpan(ReadOnlySpan<byte> bytes) { try { return LengthOfTheArray(bytes); } catch (OutOfMemoryException) { return -1; } }
+
+        // So can a memory, wherever it comes from. Whoever derives a class from MemoryManager says what its memory shows.
+        private static int LengthOfTheArrayOf(ReadOnlyMemory<byte> bytes) => bytes.ToArray().Length;
+        public static int TakesTheArrayOfAGivenMemory(ReadOnlyMemory<byte> bytes) { try { return bytes.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfAGivenMemoryOfNumbers(Memory<int> rows) { try { rows.Span[0] = 7; return rows.ToArray().Length; } catch (Exception) { return -1; } }
+        public static int TakesTheArrayOfAPartOfAMemory(ReadOnlyMemory<byte> bytes, int from) { try { return bytes[from..].ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfTheSpanOfAMemory(ReadOnlyMemory<byte> bytes) { try { return bytes.Span.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfAMemoryInAField(KeepsAMemory kept) { try { return kept.Bytes.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheArrayOfAMemoryInAnArray(ReadOnlyMemory<byte>[] all, int at) { try { ReadOnlyMemory<byte> one = all[at]; return one.ToArray().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int TakesTheTextOfAMemory(ReadOnlyMemory<char> letters) { try { return letters.ToString().Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int CallsForTheArrayOfAMemory(ReadOnlyMemory<byte> bytes) { try { return LengthOfTheArrayOf(bytes); } catch (OutOfMemoryException) { return -1; } }
 
         // Arrays and lists have such a limit, too.
         public static int MakesZeros(int count) { try { return new int[count].Length; } catch (OutOfMemoryException) { return -1; } }
