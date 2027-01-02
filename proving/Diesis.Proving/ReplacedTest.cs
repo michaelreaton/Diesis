@@ -47,6 +47,9 @@ internal sealed record CodeUse(string Text, string? Model, string Owner)
     /// <summary>Whether it only may be that the test needs it: nobody can read off the code of which class an object is, or what .NET asks of one that it is given. Running the test shows that, too.</summary>
     public bool IsPerhaps { get; init; }
 
+    /// <summary>Whether it is an object that another test can have left in a field. Whoever runs the test alone does not see what it does with that one.</summary>
+    public bool IsLeft { get; init; }
+
     /// <summary>For a method that ran: whether it is generic. Then a theorem for any type arguments counts, since .NET does not say what stood for the type parameters.</summary>
     public bool IsOpen { get; init; }
 
@@ -122,8 +125,9 @@ internal sealed partial class ReplacedTest
     /// <param name="isProject">Whether an assembly, by its simple name, is part of the project and neither .NET nor a package.</param>
     /// <param name="claimed">The methods a claim is about. Those that stand beside the test are used by it and not part of it.</param>
     /// <param name="followed">Gets the methods of the assembly that have been followed.</param>
+    /// <param name="runsAlone">Whether the test also runs, without the others. Then the answer also has what these can leave behind for it.</param>
     public static IReadOnlyCollection<CodeUse> Read(CodeAssembly own, IEnumerable<MethodDefinitionHandle> tests, IEnumerable<TypeDefinitionHandle> objects, Func<string, bool> isProject, IEnumerable<CilMethod> claimed,
-        ICollection<MethodDefinitionHandle>? followed = null)
+        ICollection<MethodDefinitionHandle>? followed = null, bool runsAlone = false)
     {
         var read = new ReplacedTest(own, isProject, claimed);
         TypeDefinitionHandle[] classes = [.. objects];
@@ -144,6 +148,7 @@ internal sealed partial class ReplacedTest
             }
         }
         if (followed is not null) foreach ((CilMethod method, _) in read._methods) followed.Add(method.Handle);
+        if (runsAlone) read.AddWhatOthersLeave();
         return read._uses.Values;
     }
 

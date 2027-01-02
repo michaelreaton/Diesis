@@ -231,6 +231,10 @@ internal static class KnownCode
     /// <summary>Whether an object of a type has nothing behind it but objects of its type arguments, when its class is none of the program, and what <see cref="Behind"/> says.</summary>
     public static bool HoldsWhatItSays(CodeAssembly assembly, TypeDefinitionHandle type) => s_holdsWhatItSays.Contains(assembly.NameOf(type)) && IsKnown(assembly, type);
 
+    /// <summary>Whether an object has nothing behind it but objects of its type arguments, when it is of this class itself and was made from data alone. Made from more, a <c>HashSet</c> has a comparer that nobody sees.</summary>
+    public static bool HoldsWhatItGets(CodeAssembly assembly, TypeDefinitionHandle type)
+        => assembly.IsPartOfDotnet && assembly.NameOf(type) is var name && All.Contains(name) && (s_takesNothingIn.Contains(name) || assembly.Metadata.GetTypeDefinition(type).GetGenericParameters().Count > 0);
+
     /// <summary>The other types of .NET of which an object can be behind one of a type.</summary>
     public static IReadOnlyList<string> Behind(string type) => s_behind.GetValueOrDefault(type) ?? [];
 

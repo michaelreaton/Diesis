@@ -139,13 +139,15 @@ internal sealed class LoadedCode : IDisposable
     /// <param name="test">The test, or what calls it.</param>
     /// <param name="project">Which assemblies belong to the project.</param>
     /// <param name="claimed">The methods the claim is about.</param>
+    /// <param name="runsAlone">Whether the test also runs, without the others. Then the answer also has what these can leave behind for it.</param>
     [RequiresAssemblyFiles("The code of a method is read from the file of its assembly.")]
     [RequiresUnreferencedCode("It looks at the classes of the tests.")]
-    public IReadOnlyCollection<CodeUse> UsedBy(Delegate test, ProjectAssemblies project, IReadOnlyCollection<CilMethod> claimed)
+    public IReadOnlyCollection<CodeUse> UsedBy(Delegate test, ProjectAssemblies project, IReadOnlyCollection<CilMethod> claimed, bool runsAlone = false)
     {
         var uses = new List<CodeUse>();
         Delegate[] tests = test.GetInvocationList();
         MethodInfo[] methods = [.. tests.Select(static t => t.Method)];
+        if (Array.Exists(methods, static m => m.DeclaringType is null)) throw new CodeNotReadException("Its code is in no file, since it was written at run time.");
         // The class of the object may inherit the method, also from another assembly.
         Type[] objects = [.. tests.Where(static t => !t.Method.IsStatic).Select(static t => t.Target?.GetType()).OfType<Type>()];
         var followed = new HashSet<(Guid, int)>();
@@ -158,7 +160,7 @@ internal sealed class LoadedCode : IDisposable
             {
                 var own = new List<MethodDefinitionHandle>();
                 uses.AddRange(ReplacedTest.Read(Read(part), here.Select(static m => (MethodDefinitionHandle)MetadataTokens.EntityHandle(m.MetadataToken)),
-                    objects.Where(o => o.Assembly == part).Select(static o => (TypeDefinitionHandle)MetadataTokens.EntityHandle(o.MetadataToken)), project.Contains, claimed, own));
+                    objects.Where(o => o.Assembly == part).Select(static o => (TypeDefinitionHandle)MetadataTokens.EntityHandle(o.MetadataToken)), project.Contains, claimed, own, runsAlone));
                 followed.UnionWith(own.Select(m => (part.ManifestModule.ModuleVersionId, MetadataTokens.GetToken(m))));
             }
         }
@@ -166,6 +168,8 @@ internal sealed class LoadedCode : IDisposable
         foreach (Delegate one in tests.Where(t => !project.Contains(t.Method.Module.Assembly)))
             uses.AddRange(new AroundATest(one.Method, one.Target?.GetType(), m => followed.Contains((m.Module.ModuleVersionId, m.MetadataToken)), this, project.Contains).Missing()
                 .Select(static m => new CodeUse(m + AroundATest.Around, null, "") { IsUnread = true }));
+        // Where the code says everything, it says what runs for each object that can be in such a field. The run has to tell nothing.
+        if (!uses.Exists(static u => u.IsUnread || u.IsPerhaps)) uses.RemoveAll(static u => u.IsLeft);
         return uses;
     }
 

@@ -223,6 +223,65 @@ public class BirthsOfObjectsTests
         foreach (bool optimized in new[] { true, false }) Assert.Contains(AnObject + "object", ListOf(optimized, [name], null));
     }
 
+    /// <summary>Who runs the test alone does not see what it does after another one has put something else there. Who reads the code sees each object that can be there, and needs no such entry.</summary>
+    [Theory]
+    [InlineData("OfAnItem", "Item")]
+    [InlineData("OfAList", "s_items")]
+    [InlineData("OfAnArray", "s_array")]
+    [InlineData("OfARule", "s_rule")]
+    [InlineData("OfOtherNumbers", "s_otherNumbers")]
+    [InlineData("OfAPair", "s_pair")]
+    [InlineData("OfAnotherPrice", "s_otherPrice")]
+    // Nobody knows which type it is, or a class that has the interface.
+    [InlineData("OfATypeParameter", "Place`1.One")]
+    [InlineData("OfNobody", "s_nobody")]
+    // The project has a class that can be behind it.
+    [InlineData("OfAMemory", "s_memory")]
+    [InlineData("OfAnotherList", "s_list")]
+    // There is always the same object, and something else can be in it.
+    [InlineData("OfAnObjectOfTheProject", "s_stock")]
+    [InlineData("OfAnObjectOfTheTest", "s_shelf")]
+    [InlineData("OfABag", "s_bag")]
+    [InlineData("OfAnOldList", "s_oldList")]
+    // The code at the field does not say which object it is, or what the object has been given.
+    [InlineData("OfAReadonlyItem", "s_best")]
+    [InlineData("OfAnything", "s_anything")]
+    [InlineData("OfAChosenPrice", "s_chosen")]
+    [InlineData("OfAComparer", "s_compared")]
+    [InlineData("OfALazyNumber", "s_lazy")]
+    [InlineData("OfAChangedPrice", "Changed.Price")]
+    [InlineData("OfARuleOfAnObject", "s_ruleOfAPrice")]
+    [InlineData("OfAMethodOfAnObject", "s_ruleOfAStock")]
+    [InlineData("OfAMethodOfAChosenObject", "s_chosenRule")]
+    [InlineData("OfARuleOfSomebody", "s_givenRule")]
+    // Here it does, and nobody can put anything into that one.
+    [InlineData("OfANewPrice", null)]
+    [InlineData("OfAGate", null)]
+    [InlineData("OfATag", null)]
+    [InlineData("OfNumbersByName", null)]
+    [InlineData("OfAReadonlyRule", null)]
+    // Another one runs the same.
+    [InlineData("OfAListOfOneClass", null)]
+    [InlineData("OfAnObjectOfOneClass", null)]
+    [InlineData("OfNumbersAndTexts", null)]
+    // The compiler keeps something there, and no other test can put anything else into it.
+    [InlineData("OfALambda", null)]
+    [InlineData("OfADynamicCall", null)]
+    public void What_another_test_can_have_left_is_named_when_the_test_runs_alone(string name, string? left)
+    {
+        foreach (bool optimized in new[] { true, false })
+        {
+            string tests = CompiledCodeSupport.OldTests(optimized);
+            using CodeLibrary library = CodeLibrary.Beside(tests);
+            CodeAssembly own = library.Open(tests);
+            MethodDefinitionHandle test = Assert.Single(CodeModels.Find(own, $"Diesis.Samples.OldTests.LeftBehind.{name}")).Handle;
+            Assert.Equal(left ?? "", string.Join(", ", Left(true).Select(static t => t.Replace("what another test has left in Diesis.Samples.OldTests.LeftBehind.", "", StringComparison.Ordinal))));
+            Assert.Empty(Left(false));
+
+            string[] Left(bool runsAlone) => [.. ReplacedTest.Read(own, [test], [], static n => n == "Diesis.Samples", [], null, runsAlone).Select(static u => u.Text).Where(static t => t.Contains("has left", StringComparison.Ordinal))];
+        }
+    }
+
     /// <summary>A test can stand in a class above the one whose object runs it. What another class below has in place of a method counts, too, though it does not run then: the code of the test does not say which class it is.</summary>
     [Theory]
     [InlineData("Suite.Test", "OfPrices", OfAGift, NewGift, OfAPrice, NewPrice, "Special()")]

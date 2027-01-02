@@ -104,12 +104,13 @@ What nobody can see there is refused. The message names it, and often says what 
 | has begun something that goes on when it has ended: an operation, a thread, work for the thread pool or a timer | let the test wait for it, or end it. `Task.Delay` in a `Task.WhenAny` ends with its `CancellationToken`, and a `CancellationTokenSource` with a time ends with `using` |
 | starts a program, talks to one through a socket or a pipe, or calls a native library or a function by its address | nothing: it stays a test |
 | gives .NET or the system something to call at another time, such as `ProcessExit`, `RegisterWaitForSingleObject` or `PosixSignalRegistration` | nothing: it stays a test |
+| takes an object from a `static` field of your tests, where another test can have left another one or put something into it, and the code alone does not say what runs then | a `readonly` field with its `new` beside it, as in `static readonly Price s_price = new();`, when nobody can put anything into that object. Otherwise let the test make its own object, or put the class with the field into `ApartTypes` |
 | loads an assembly from bytes | `Assembly.LoadFrom` with its file |
 | loads a second file of one of your libraries, or unloads one | nothing: it stays a test |
 | asks `AppContext.GetData` or the `TestContext` of a framework for what may be there only beside other tests | give it the value |
 
 The test also has to pass there. If it fails or its process ends early, `CheckByRunning` throws an exception with the reason. When it has ended, Diesis lets its finalizers run and looks at what .NET says: what goes on, and what has begun
-since. What ends by itself is seen like the rest of the test. Three things it does not see. One is what the test would do only after another test, since here it runs alone. One is a program that runs already: through a file, a shared
+since. What ends by itself is seen like the rest of the test. Three things it does not see. One is what the test would do only after another test has changed something in your project or in .NET, since here it runs alone. One is a program that runs already: through a file, a shared
 memory or a named lock, a test can make it do something. And one is what the test asks about the code itself: a resource or the version of an assembly, the names of the members of a type that its code uses, or a `const`
 or a member of an `enum`, which C# has copied into the test as a number.
 

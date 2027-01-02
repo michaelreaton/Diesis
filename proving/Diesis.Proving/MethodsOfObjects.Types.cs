@@ -365,6 +365,35 @@ internal sealed partial class MethodsOfObjects
         }
     }
 
+    /// <summary>Whether a place can have another object at another time, or the same one with something else in it, so that the code of the test runs something else. Whatever has no reason against it can.</summary>
+    /// <param name="type">The type of the place, or the class of the object.</param>
+    /// <param name="isMadeThere">Whether the place always has one object, which is new there, is of this class itself, and was given nothing but data.</param>
+    public bool CanRunOther(CilType type, bool isMadeThere)
+    {
+        var seen = new HashSet<string>();
+        return Can(type, isMadeThere);
+
+        bool Can(CilType of, bool isExactly)
+        {
+            of = TestWalk.Plain(of);
+            if (HoldsNothing(of) || IsData(of) || (!isExactly && !seen.Add(of.Key))) return false;
+            if (of.Kind == CilTypeKind.Array || of.Dimensions > 0) return Can(of.Element!, false);
+            if (DefinitionOf(of) is not var (assembly, found)) return true;
+            if (CodeTypes.IsDelegate(assembly, found) || (assembly.IsPartOfDotnet && assembly.NameOf(found) == "System.Object")) return !isExactly;
+            if (!isExactly && ((assembly.Metadata.GetTypeDefinition(found).Attributes & TypeAttributes.Abstract) != 0 || homes.Any(h => h.AnywhereBelow[(assembly, found)].Any()))) return true;
+            if (!IsHome(assembly)) return HasOthers(assembly, found, of.Arguments, isExactly);
+            return VirtualMethods.FromTheRoot(assembly, found, of.Arguments).Any(c => IsHome(c.Assembly)
+                ? c.Assembly.Metadata.GetTypeDefinition(c.Type).GetFields().Select(c.Assembly.Metadata.GetFieldDefinition)
+                    .Any(f => (f.Attributes & FieldAttributes.Static) == 0 && Can(f.DecodeSignature(c.Assembly.Types, new CilContext(c.Arguments, [])), false))
+                : c.Assembly.NameOf(c.Type) is not ("System.Object" or "System.ValueType") && HasOthers(c.Assembly, c.Type, c.Arguments, false));
+        }
+
+        bool HasOthers(CodeAssembly assembly, TypeDefinitionHandle of, IReadOnlyList<CilType> arguments, bool isExactly)
+            => !(KnownCode.HoldsWhatItSays(assembly, of) ? isExactly || !KnownCode.Behind(assembly.NameOf(of)).Any(IsInProgram) : isExactly && KnownCode.HoldsWhatItGets(assembly, of)) || arguments.Any(a => Can(a, false));
+
+        bool IsInProgram(string behind) => !Core.TryFindType(behind, out TypeDefinitionHandle above) || AtOrBelow(Core, above).Any();
+    }
+
     /// <summary>The methods that an object of a class has in place of those that a type of another library says. Whoever gets the object can call these, and finds no others.</summary>
     private HashSet<CilMethod> ForOthers(CodeAssembly assembly, TypeDefinitionHandle type, IReadOnlyList<CilType>? arguments, IReadOnlyList<(CodeAssembly Assembly, TypeDefinitionHandle Type)>? asked)
     {

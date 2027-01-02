@@ -97,6 +97,11 @@ public class WatchedTestTests
         }
     }
 
+    /// <summary>When it runs alone, the object of its own class is there. After <c>KeepAPrice</c> it is one of the project.</summary>
+    [Fact]
+    public void A_test_that_asks_an_object_that_others_can_have_left_is_not_replaced()
+        => Assert.Equal(["what another test has left in Diesis.Samples.OldTests.OldTests.Kept.s_item"], LeftOut(Run("SignOfAKeptObject")));
+
     /// <summary>A framework can have the questions in one type and the answers in another.</summary>
     [Theory]
     [InlineData("Xunit.ITestContext", "get_Test", true)]

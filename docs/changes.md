@@ -15,7 +15,7 @@ The newest come first. Lines about speed are explained in [performance](performa
   of your project, beside the first one. Whoever looked for a class by its name could find the first copy: a test with `Assembly.LoadFrom`, .NET with a `TypeConverter`, or a package. What was called there was not seen, and
   Diesis said that the proof takes the place of the test. In a process of its own there is one copy, and everything that runs is seen, and so is a type of which the test reads only a field, a constant or an attribute by its
   name. What cannot be seen is refused with its name: a program that the test starts, a native library, something that the test has begun and that goes on when it has ended, an object that is not as its constructor makes one,
-  and what only the test framework does, for a `[SetUp]`, a `Dispose`, a fixture, or a mark that Diesis does not know. [The guide](../proving/docs/compiled-code.md) says what to write then, and names three things that are not
+  what another test can have left in a `static` field of your tests, and what only the test framework does, for a `[SetUp]`, a `Dispose`, a fixture, or a mark that Diesis does not know. [The guide](../proving/docs/compiled-code.md) says what to write then, and names three things that are not
   seen. An old test that fails there gives a `CodeProofException` with the message of its exception, and no longer that exception itself.
   This costs time: one call for a small test took 2.4 to 3.9 seconds on a busy machine, and 0.1 before.
 - **An `Otherwise` that does not wait** is refused, by `Verify` and `Check` as well, when the lambda itself shows it: it calls an `async void` method, or it throws away what C# can wait for, as `static _ => OldTestAsync()` does, or puts

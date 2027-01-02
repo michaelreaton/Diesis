@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Numerics;
@@ -796,5 +797,180 @@ public static class BirthsOfObjects
     internal sealed class OfSpecials : Suite
     {
         protected override int Close() => Births.Special();
+    }
+}
+
+/// <summary>Each of these reads a place that all tests share.</summary>
+internal static class LeftBehind
+{
+    private sealed class Shelf
+    {
+        public Births.IItem? Item { get; set; }
+    }
+
+    private sealed class Tag
+    {
+        public readonly Births.Gift Gift = new();
+        public int Count;
+    }
+
+    private sealed class Bag : List<Births.IItem>;
+
+    private interface INobody
+    {
+        int Cost();
+    }
+
+    private static class Place<T>
+    {
+        public static T? One { get; set; }
+    }
+
+    private static class Changed
+    {
+        public static readonly Births.Price Price = new();
+        public static readonly int Sum = Change(out Price);
+
+        private static int Change(out Births.Price price)
+        {
+            price = new Births.Sale();
+            return 1;
+        }
+    }
+
+    private static readonly List<Births.IItem> s_items = [];
+    private static readonly List<Births.Gift> s_gifts = [];
+    private static readonly Births.IItem[] s_array = [new Births.Gift()];
+    private static readonly Births.IItem s_best = Births.Best();
+    private static readonly Births.Price s_price = new();
+    private static readonly Births.Price s_chosen = Environment.ProcessorCount > 0 ? new Births.Price() : new Births.Sale();
+    private static readonly object s_gate = new();
+    private static readonly object s_anything = Births.Best();
+    private static readonly Births.Stock s_stock = new();
+    private static readonly Shelf s_shelf = new();
+    private static readonly Tag s_tag = new();
+    private static readonly Bag s_bag = [];
+    private static readonly string[] s_names = ["one"];
+    private static readonly Random s_random = new(1);
+    private static readonly Dictionary<string, int> s_numbers = new(2) { ["one"] = 1, ["two"] = 2 };
+    private static readonly Dictionary<string, int> s_compared = new(StringComparer.Ordinal) { ["one"] = 1 };
+    private static readonly ArrayList s_oldList = new();
+    private static readonly Lazy<int> s_lazy = new(Births.Special);
+    private static readonly Func<int> s_firstRule = Births.Special;
+    private static readonly Func<int> s_ownRule = static () => 1;
+    private static readonly Func<int> s_ruleOfAPrice = new Births.Price().Cost;
+    private static readonly Func<IEnumerable<int>> s_ruleOfAStock = new Births.Stock().Read;
+    private static readonly Func<IEnumerable<int>> s_chosenRule = (Environment.ProcessorCount == 0 ? null! : new Births.Stock()).Read;
+    private static readonly Func<int> s_givenRule = Births.RuleOf(new Births.Gift());
+    private static Dictionary<string, int> s_otherNumbers = [];
+    private static List<int> s_list = [];
+    private static Queue<int> s_queue = [];
+    private static KeyValuePair<string, Births.IItem> s_pair;
+    private static Memory<int> s_memory;
+    private static Births.Price s_otherPrice = new();
+    private static INobody? s_nobody;
+    private static CultureInfo? s_culture;
+    private static Func<int>? s_rule;
+    private static Births.Gift? s_gift;
+    private static int s_count;
+
+    private static Births.IItem? Item { get; set; }
+
+    /// <summary>This is the other test.</summary>
+    public static void Leave()
+    {
+        s_pair = new("one", Births.Best());
+        s_memory = Births.Part();
+        s_otherPrice = new Births.Sale();
+        s_nobody = null;
+        Place<Births.IItem>.One = Births.Best();
+        Item = Births.Best();
+        s_shelf.Item = Item;
+        s_stock.Numbers = [1];
+        s_otherNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
+        s_list = [1];
+        s_queue = [];
+        s_culture = CultureInfo.InvariantCulture;
+        s_rule = Births.Special;
+        s_gift = new Births.Gift();
+        s_tag.Count++;
+        s_count++;
+    }
+
+    public static int OfAnItem() => Item is null ? 0 : Item.Cost();
+
+    public static int OfAList() => s_items.Sum(static i => i.Cost());
+
+    public static int OfAnArray() => s_array[0].Cost();
+
+    public static int OfAReadonlyItem() => s_best.Cost();
+
+    public static int OfAChosenPrice() => s_chosen.Cost();
+
+    public static int OfAnything() => s_anything.GetHashCode();
+
+    public static int OfAnObjectOfTheProject() => s_stock.Numbers.Count();
+
+    public static int OfAnObjectOfTheTest() => s_shelf.Item is null ? 0 : 1;
+
+    public static int OfABag() => s_bag.Count;
+
+    public static int OfAComparer() => s_compared["one"];
+
+    public static int OfOtherNumbers() => s_otherNumbers.Count;
+
+    public static int OfAnotherList() => s_list.Count;
+
+    public static int OfAPair() => s_pair.Value.Cost();
+
+    public static int OfAMemory() => s_memory.Span.Length;
+
+    public static int OfAnotherPrice() => s_otherPrice.Cost();
+
+    public static int OfNobody() => s_nobody is null ? 0 : s_nobody.Cost();
+
+    public static int OfATypeParameter() => Place<Births.IItem>.One is null ? 0 : 1;
+
+    public static int OfAnOldList() => s_oldList.Count;
+
+    public static int OfAChangedPrice() => Changed.Price.Cost() + Changed.Sum;
+
+    public static int OfAMethodOfAnObject() => s_ruleOfAStock().Count();
+
+    public static int OfAMethodOfAChosenObject() => s_chosenRule().Count();
+
+    public static int OfALazyNumber() => s_lazy.Value;
+
+    public static int OfARule() => s_rule is null ? 0 : s_rule();
+
+    public static int OfARuleOfAnObject() => s_ruleOfAPrice();
+
+    public static int OfARuleOfSomebody() => s_givenRule();
+
+    public static int OfANewPrice() => s_price.Cost();
+
+    public static int OfAGate()
+    {
+        lock (s_gate) return 1;
+    }
+
+    public static int OfATag() => s_tag.Gift.Cost() + s_tag.Count;
+
+    public static int OfAListOfOneClass() => s_gifts.Sum(static g => g.Cost());
+
+    public static int OfAnObjectOfOneClass() => s_gift is null ? 0 : s_gift.Cost();
+
+    public static int OfNumbersAndTexts() => s_count + s_names.Length + s_random.Next(1) + s_queue.Count + 1.ToString(s_culture).Length;
+
+    public static int OfNumbersByName() => s_numbers["two"];
+
+    public static int OfAReadonlyRule() => s_firstRule() + s_ownRule();
+
+    public static int OfALambda() => Enumerable.Range(0, 3).Sum(static n => n);
+
+    public static int OfADynamicCall()
+    {
+        dynamic text = "one";
+        return text.Length;
     }
 }

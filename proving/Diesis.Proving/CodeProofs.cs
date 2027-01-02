@@ -397,7 +397,7 @@ public sealed class CodeProofs
         IReadOnlyCollection<CodeUse> uses;
         try
         {
-            uses = code.UsedBy(claim.Otherwise, ProjectOf(claim, found), [.. claim.About.Select(m => code.MethodOf(m.Method)), .. found.Named, .. found.Stated]);
+            uses = code.UsedBy(claim.Otherwise, ProjectOf(claim, found), [.. claim.About.Select(m => code.MethodOf(m.Method)), .. found.Named, .. found.Stated], found.IsRun);
         }
         catch (Exception problem) when (problem is CodeNotReadException or NotModeledException)
         {
