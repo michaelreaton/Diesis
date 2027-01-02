@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.Serialization;
 using Diesis.Cli;
 using Xunit;
 
@@ -143,6 +145,109 @@ internal sealed class CurrentCultureFormatCtorException : Exception
         : base(string.Format(CultureInfo.CurrentCulture, "x={0}", x)) { }
 }
 
+/// <summary>Both change something of the program when the constructor of an exception sets <c>Source</c>.</summary>
+internal static class SourcesSet
+{
+    public static int Count;
+}
+
+internal class QuietSourceException : Exception
+{
+    public QuietSourceException()
+    {
+        Source = "here";
+        HelpLink = "there";
+        HResult = 5;
+    }
+}
+
+internal sealed class LoudSourceException : Exception
+{
+    public override string? Source { get => base.Source; set { SourcesSet.Count++; base.Source = value; } }
+
+    public LoudSourceException() => Source = "here";
+}
+
+internal sealed class LoudBelowException : QuietSourceException
+{
+    public override string? Source { get => base.Source; set { SourcesSet.Count++; base.Source = value; } }
+}
+
+/// <summary>Two variables have one array of the pool, and each gives it back.</summary>
+internal sealed class TwoTextsException : Exception
+{
+    public TwoTextsException()
+    {
+        var one = new DefaultInterpolatedStringHandler(256, 0);
+        DefaultInterpolatedStringHandler two = one;
+        _ = one.ToStringAndClear();
+        _ = two.ToStringAndClear();
+    }
+}
+
+internal class RowException : Exception
+{
+    private int _row;
+
+    public RowException() => Row = 5;
+
+    public virtual int Row { get => _row; set => _row = value; }
+}
+
+internal sealed class LoudRowException : RowException
+{
+    public override int Row { get => base.Row; set => SourcesSet.Count++; }
+}
+
+/// <summary>There is no thirteenth month.</summary>
+internal sealed class DayException : Exception
+{
+    private readonly DateTime _day;
+
+    public DayException(int month) => _day = new DateTime(2026, month, 1);
+
+    public DateTime Day => _day;
+}
+
+internal sealed class TwoDaysException : Exception
+{
+    private readonly DateTime _first, _second;
+
+    public TwoDaysException(int month)
+    {
+        var day = new DateTime(2026, month, 1);
+        _first = day;
+        _second = day;
+    }
+
+    public long Ticks => _first.Ticks + _second.Ticks;
+}
+
+internal static class LoudField
+{
+    public static readonly int Row;
+
+    static LoudField()
+    {
+        SourcesSet.Count++;
+        Row = 5;
+    }
+}
+
+internal sealed class LoudFieldException : Exception
+{
+    public LoudFieldException() => HResult = LoudField.Row;
+}
+
+/// <summary>Numbers have no format of this name.</summary>
+internal sealed class FormattedRowException(int row) : Exception($"{row:Q7}");
+
+/// <summary>A culture that someone made can do anything when it is asked how to write a number.</summary>
+internal sealed class WrittenForException(IFormatProvider? provider) : Exception(string.Format(provider, "{0}", 1));
+
+/// <summary>Here the text of the other exception is made.</summary>
+internal sealed class JoinedObjectsException(Exception? inner) : Exception(string.Concat(inner, 1));
+
 /// <summary>Methods exercising custom exceptions and exception factories. They are read in their compiled form.</summary>
 internal static class ProposedCustomExceptions
 {
@@ -179,6 +284,28 @@ internal static class ProposedCustomExceptions
         if (x == 0) throw new CustomRootException(null);
         return x + 1;
     }
+
+    public static int ThrowQuietSource(int x) => x > 0 ? x : throw new QuietSourceException();
+
+    public static int RefusedLoudSource(int x) => x > 0 ? x : throw new LoudSourceException();
+
+    public static int RefusedLoudBelow(int x) => x > 0 ? x : throw new LoudBelowException();
+
+    public static int RefusedLoudRow(int x) => x > 0 ? x : throw new LoudRowException();
+
+    public static int RefusedDay(int x) => x > 0 ? x : throw new DayException(x);
+
+    public static int RefusedTwoDays(int x) => x > 0 ? x : throw new TwoDaysException(x);
+
+    public static int RefusedLoudField(int x) => x > 0 ? x : throw new LoudFieldException();
+
+    public static int RefusedFormattedRow(int x) => x > 0 ? x : throw new FormattedRowException(x);
+
+    public static int RefusedWrittenFor(int x) => x > 0 ? x : throw new WrittenForException(null);
+
+    public static int RefusedJoinedObjects(int x) => x > 0 ? x : throw new JoinedObjectsException(null);
+
+    public static int RefusedTwoTexts(int x) => x > 0 ? x : throw new TwoTextsException();
 
     internal sealed class NestedException : Exception { }
 
@@ -600,6 +727,7 @@ public class CustomExceptionTests
     }
 
     [Theory]
+    [InlineData(nameof(ProposedCustomExceptions.ThrowQuietSource))]
     [InlineData(nameof(ProposedCustomExceptions.ThrowFormattedSpan))]
     [InlineData(nameof(ProposedCustomExceptions.ThrowFormattedInvariantDate))]
     public void Custom_exceptions_with_harmless_string_format_in_ctor_agree_with_dotnet(string method)
@@ -632,6 +760,16 @@ public class CustomExceptionTests
     [InlineData(nameof(ProposedCustomExceptions.RefusedUntrackedObjectFormatCtor), "an exception with a type of its own")]
     [InlineData(nameof(ProposedCustomExceptions.RefusedNonInvariantDateFormatCtor), "an exception with a type of its own")]
     [InlineData(nameof(ProposedCustomExceptions.RefusedCurrentCultureFormatCtor), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedLoudSource), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedLoudBelow), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedLoudRow), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedDay), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedTwoDays), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedLoudField), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedFormattedRow), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedWrittenFor), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedJoinedObjects), "an exception with a type of its own")]
+    [InlineData(nameof(ProposedCustomExceptions.RefusedTwoTexts), "an exception with a type of its own")]
     [InlineData(nameof(ProposedCustomExceptions.RefusedThrowUnknownParameter), "an exception that was not made here")]
     [InlineData(nameof(ProposedCustomExceptions.RefusedInspectFactoryException))]
     [InlineData(nameof(ProposedCustomExceptions.RefusedMutatingFactory), "an exception from a method that changes state")]
@@ -645,6 +783,89 @@ public class CustomExceptionTests
         CilMethod found = Assert.Single(CodeModels.Find(library.Open(Here), $"{typeof(ProposedCustomExceptions).FullName}.{method}"));
         NotModeledException problem = Assert.Throws<NotModeledException>(() => new CodeModels().Add(found));
         if (expectedConstruct is not null) Assert.Equal(expectedConstruct, problem.Construct);
+    }
+
+    /// <summary>
+    /// In CIL, the constructor of an exception can do what C# has no word for. It uses a struct that it has not written, directly, out of a field or in the constructor of its base class: then .NET writes the text of whatever lies there. Or
+    /// it names a field that is not one of its own object.
+    /// </summary>
+    [Theory]
+    [InlineData("a struct that is written is boxed", true)]
+    [InlineData("a struct that is not written is boxed", false)]
+    [InlineData("a struct that is not written is kept", false)]
+    [InlineData("a struct that is not written is handed on", false)]
+    [InlineData("a struct that is written is handed on", true)]
+    [InlineData("its own field is written", true)]
+    [InlineData("a static field is written", false)]
+    [InlineData("a static field is read", false)]
+    [InlineData("a field of another class is written", false)]
+    [InlineData("a method writes its own field", true)]
+    [InlineData("a method writes a static field", false)]
+    [InlineData("an object goes for a text", false)]
+    [InlineData("a number goes for a longer one", false)]
+    [InlineData("the constructor of another class is called", false)]
+    [InlineData("a field of null is read", false)]
+    [InlineData("a field of an argument is written", false)]
+    [InlineData("the text of a number", true)]
+    [InlineData("the text of a number that is not written", false)]
+    [InlineData("the base class reads itself from a record", false)]
+    public void The_constructor_of_an_exception_has_a_model_only_for_what_is_known_to_do_nothing_else(string what, bool isKnown)
+        => KeptDelegateTests.Check(isKnown ? null : "an exception with a type of its own", "Use", module =>
+        {
+            const MethodAttributes Public = MethodAttributes.Public;
+            TypeBuilder user = KeptDelegateTests.Class(module, "User", false), above = module.DefineType("Written.Above", TypeAttributes.Public, typeof(Exception)), own = module.DefineType("Written.Own", TypeAttributes.Public, above),
+                other = module.DefineType("Written.Other", TypeAttributes.Public, typeof(Exception));
+            FieldBuilder shared = own.DefineField("Shared", typeof(int), FieldAttributes.Public | FieldAttributes.Static), count = own.DefineField("Count", typeof(int), FieldAttributes.Public), ofOther = other.DefineField("Count", typeof(int), FieldAttributes.Public),
+                day = own.DefineField("Day", typeof(DateOnly), FieldAttributes.Public), length = own.DefineField("Length", typeof(long), FieldAttributes.Public);
+            ConstructorInfo root = typeof(Exception).GetConstructor([])!, rootOfText = typeof(Exception).GetConstructor([typeof(string)])!;
+            MethodInfo invariant = typeof(CultureInfo).GetProperty("InvariantCulture")!.GetMethod!, format = typeof(string).GetMethod("Format", [typeof(IFormatProvider), typeof(string), typeof(object)])!, concat = typeof(string).GetMethod("Concat", [typeof(string), typeof(string)])!, written = typeof(int).GetMethod("ToString", [])!;
+            ConstructorInfo ofRecord = typeof(Exception).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, [typeof(SerializationInfo), typeof(StreamingContext)])!;
+            ConstructorBuilder plain = above.DefineConstructor(Public, CallingConventions.HasThis, []), ofDay = above.DefineConstructor(Public, CallingConventions.HasThis, [typeof(DateOnly)]), made = own.DefineConstructor(Public, CallingConventions.HasThis, [typeof(int), own]),
+                ofOtherClass = other.DefineConstructor(Public, CallingConventions.HasThis, []);
+            foreach (ConstructorBuilder simple in (ConstructorBuilder[])[plain, ofOtherClass]) HandWrittenCodeTests.Write(simple.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, root), OpCodes.Ret]);
+            HandWrittenCodeTests.Write(ofDay.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, invariant), (OpCodes.Ldstr, "{0}"), OpCodes.Ldarg_1, (OpCodes.Box, typeof(DateOnly)), (OpCodes.Call, format), (OpCodes.Call, rootOfText), OpCodes.Ret]);
+            MethodBuilder keep = own.DefineMethod("Keep", Public, typeof(void), [typeof(int)]);
+            HandWrittenCodeTests.Write(keep.GetILGenerator(), [OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, what == "a method writes a static field" ? shared : count), OpCodes.Ret]);
+
+            made.InitLocals = false;
+            ILGenerator code = made.GetILGenerator();
+            LocalBuilder there = code.DeclareLocal(typeof(DateOnly)), text = code.DeclareLocal(typeof(string)), number = code.DeclareLocal(typeof(int)), context = code.DeclareLocal(typeof(StreamingContext));
+            object[] begin = [OpCodes.Ldarg_0, (OpCodes.Call, plain)], clear = [(OpCodes.Ldloca, there), (OpCodes.Initobj, typeof(DateOnly))],
+                write = [(OpCodes.Call, invariant), (OpCodes.Ldstr, "{0}"), (OpCodes.Ldloc, there), (OpCodes.Box, typeof(DateOnly)), (OpCodes.Call, format), (OpCodes.Stloc, text)];
+            HandWrittenCodeTests.Write(code, what switch
+            {
+                "a struct that is written is boxed" => [.. begin, .. clear, .. write],
+                "a struct that is not written is boxed" => [.. begin, .. write],
+                "a struct that is not written is kept" => [.. begin, OpCodes.Ldarg_0, (OpCodes.Ldloc, there), (OpCodes.Stfld, day), (OpCodes.Call, invariant), (OpCodes.Ldstr, "{0}"), OpCodes.Ldarg_0, (OpCodes.Ldfld, day), (OpCodes.Box, typeof(DateOnly)), (OpCodes.Call, format), (OpCodes.Stloc, text)],
+                "a struct that is not written is handed on" => [OpCodes.Ldarg_0, (OpCodes.Ldloc, there), (OpCodes.Call, ofDay)],
+                "a struct that is written is handed on" => [.. clear, OpCodes.Ldarg_0, (OpCodes.Ldloc, there), (OpCodes.Call, ofDay)],
+                "its own field is written" => [.. begin, OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, count)],
+                "a static field is written" => [.. begin, OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, shared)],
+                "a static field is read" => [.. begin, OpCodes.Ldarg_0, (OpCodes.Ldfld, shared), OpCodes.Pop],
+                "a field of another class is written" => [.. begin, OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, ofOther)],
+                "a field of null is read" => [.. begin, OpCodes.Ldnull, (OpCodes.Ldfld, count), OpCodes.Pop],
+                "a field of an argument is written" => [.. begin, OpCodes.Ldarg_2, OpCodes.Ldarg_1, (OpCodes.Stfld, count)],
+                "the text of a number" => [.. begin, OpCodes.Ldarg_1, (OpCodes.Stloc, number), (OpCodes.Ldloca, number), (OpCodes.Call, written), (OpCodes.Stloc, text)],
+                "the text of a number that is not written" => [.. begin, (OpCodes.Ldloca, number), (OpCodes.Call, written), (OpCodes.Stloc, text)],
+                "the base class reads itself from a record" => [(OpCodes.Ldloca, context), (OpCodes.Initobj, typeof(StreamingContext)), OpCodes.Ldarg_0, OpCodes.Ldnull, (OpCodes.Ldloc, context), (OpCodes.Call, ofRecord)],
+                "an object goes for a text" => [.. begin, OpCodes.Ldarg_0, (OpCodes.Ldstr, "a"), (OpCodes.Call, concat), (OpCodes.Stloc, text)],
+                "a number goes for a longer one" => [.. begin, OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, length)],
+                "the constructor of another class is called" => [OpCodes.Ldarg_0, (OpCodes.Call, ofOtherClass)],
+                _ => [.. begin, OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Call, keep)],
+            });
+            code.Emit(OpCodes.Ret);
+            HandWrittenCodeTests.Write(KeptDelegateTests.Method(user, "Use", out _), [OpCodes.Ldarg_0, OpCodes.Ldnull, (OpCodes.Newobj, made), OpCodes.Throw]);
+            return [above, other, own, user];
+        });
+
+    /// <summary>.NET has an exception that takes the text for its message as an argument, and then puts a number into it. Whoever makes it decides whether that works.</summary>
+    [Fact]
+    public void A_text_that_an_exception_of_dotnet_is_given_is_no_format_that_is_known()
+    {
+        string path = typeof(System.Threading.ReaderWriterLock).Assembly.Location;
+        using CodeLibrary library = CodeLibrary.Beside(path);
+        CilMethod makes = Assert.Single(CodeModels.Find(library.Open(path), "System.Threading.ReaderWriterLock.GetNotOwnerException"));
+        Assert.Equal("an exception with a type of its own", Assert.Throws<NotModeledException>(() => new CodeModels().Add(makes)).Construct);
     }
 
     /// <summary>

@@ -139,7 +139,8 @@ internal static class CompiledCodeSupport
             Type type = TypeOfPlace(model, compiled, i);
             if (HasNothing(parameters[i], model.Inputs[i])) given[i] = type == typeof(object) ? null : Empty(type);
             else if (parameters[i] is { IsThis: true, IsOnlyWritten: true }) given[i] = Empty(type);
-            else if (model.Inputs[i] is not { } input) given[i] = parameters[i].IsPlace ? null : leaves[next++];
+            // The place for an out parameter is there before the call, and the method may not read it.
+            else if (model.Inputs[i] is not { } input) given[i] = parameters[i].IsPlace ? SameObjects.Before(type) : leaves[next++];
             else given[i] = parameters[i].IsTested ? MakeTested(input.Type, type, leaves, ref next) : Make(input.Type, type, leaves, ref next);
         }
         if (instead is not null) given = [.. given.Select(instead)];
