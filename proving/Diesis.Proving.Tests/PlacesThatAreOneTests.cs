@@ -96,8 +96,8 @@ public sealed class PlacesThatAreOneTests
     private sealed record Pair(string Name, string Code, string Calls, string[] Callers, string Type, string Kinds);
 
     /// <summary>
-    /// Where a model asks for more than .NET needs. The object that is asked whether it is a <c>Coupon</c> has no <c>Seat</c> in it, but the two types have a text and a number each, and no more than that is looked at. And an <c>int[]</c>
-    /// is an <c>IReadOnlyList&lt;uint&gt;</c> where a <c>List&lt;int&gt;</c> is none, but an interface does not say which of the two is behind it.
+    /// Where a model asks for more than .NET needs. The object that is asked whether it is a <c>Coupon</c> has no <c>Seat</c> in it, but the two types have a text and a number each, and no more than that is looked at. And a
+    /// <c>List&lt;int&gt;</c> is no <c>IReadOnlyList&lt;uint&gt;</c>, but for a list beside one of these interfaces the numbers in the two are not compared.
     /// </summary>
     private static readonly string[] AskedForMore =
     [
