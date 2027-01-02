@@ -65,6 +65,8 @@ def rank(results):
     rows = {checker["name"]: {} for checker in results["checkers"]}
     for result in results["results"]:
         if result["checker"] in rows and result["test"] in expected:
+            if result["test"] in rows[result["checker"]]:
+                raise Unfit(f"{str(result['checker'])[:80]!r} has two answers to {str(result['test'])[:80]!r}")
             rows[result["checker"]][result["test"]] = result
     if missing := [(name, test) for name, answers in rows.items() for test in expected if test not in answers]:
         raise Unfit(f"{len(missing)} answers are missing, so nobody knows the order")
@@ -96,9 +98,11 @@ def lean_number(version):
 
 
 def from_newer_lean(answer, lean_of):
-    """A build of Diesis reads the exports of one version of Lean. To decline a test of a newer one is not a fault, if that is the reason that Diesis gave."""
-    ours = re.search(r"^DECLINED .*BadHeader at line 1: Expected Lean (\S+) ", answer.get("stdout") or "", re.M)
-    return ours is not None and lean_number(lean_of[answer["test"]]) > lean_number(ours.group(1)) == lean_number(lean_of["mathlib"])
+    """A build of Diesis reads the exports of one version of Lean. To decline a test of a newer one is not a fault, if that is the only reason that Diesis gave. ExportReader.cs and CheckExport.cs write this line."""
+    declined = [line for line in (answer.get("stdout") or "").splitlines() if line.startswith("DECLINED")]
+    ours = held(r"\d+\.\d+\.\d+(-rc\d+)?", lean_of["mathlib"])
+    line = rf"DECLINED  the export is in a format this checker does not read: BadHeader at line 1: Expected Lean {re.escape(ours)} \([0-9a-f]{{40}}\) with lean4export \d+\.\d+\.\d+\."
+    return len(declined) == 1 and re.fullmatch(line, declined[0]) is not None and lean_number(lean_of[answer["test"]]) > lean_number(ours)
 
 
 def keep(results, before):
@@ -109,8 +113,10 @@ def keep(results, before):
     ours, place = rows[OURS], order.index(OURS) + 1
     lean_of = {test["name"]: test.get("lean_version") for test in results["tests"]}  # a few tests were not exported from Lean and name none
     for test, outcome in expected.items():
+        if outcome not in ("accept", "reject", "either"):
+            raise Unfit(f"{str(test)[:80]!r} expects {str(outcome)[:80]!r}, and nobody knows here what that is")
         status = ours.get(test, {}).get("status")
-        if status == "declined" and from_newer_lean(ours[test], lean_of):
+        if status == "declined" and test not in dict(WORKLOADS).values() and from_newer_lean(ours[test], lean_of):
             continue
         if status not in {"accept": ("accepted",), "reject": ("rejected",), "either": ("accepted", "rejected")}[outcome]:
             raise Unfit(f"Diesis answered {status} to {test}, where {outcome} is expected")
@@ -190,12 +196,12 @@ def expected_ones(a):
 
 def newer(a):
     n = sum(a["declined"].values())
-    return "" if n == 0 else f" It declined {word(n)} {'test that comes' if n == 1 else 'tests that come'} from a newer Lean than {a['lean']}, the version it reads."
+    return "" if n == 0 else f" It declined {word(n)} {'test from a version' if n == 1 else 'tests from versions'} of Lean newer than {a['lean']}."
 
 
 def declines(a):
     n = sum(a["declined"].values())
-    return "There were no declines or timeouts." if n == 0 else f"There were {word(n)} declines and no timeouts." if n > 1 else "There was one decline, and no timeout."
+    return "There were no declines or timeouts." if n == 0 else f"There were {word(n)} declines and no timeouts." if n > 1 else "There was one decline and no timeout."
 
 
 def all_or(right, silent):
@@ -262,8 +268,8 @@ include process startup. Wall time measures how long each check took.
 
 **Diesis {a['version']}** accepted {all_or(a['verdicts']['accept'], a['declined']['accept'])} valid inputs and rejected {all_or(a['verdicts']['reject'], a['declined']['reject'])} invalid
 ones in the [published Arena results]({RESULTS}).
-Of the {a['verdicts']['either accepted'] + a['verdicts']['either rejected'] + a['declined']['either']} cases where either verdict is allowed, it accepted {word(a['verdicts']['either accepted'])} and rejected
-{word(a['verdicts']['either rejected'])}. {declines(a)}
+Of the {a['verdicts']['either accepted'] + a['verdicts']['either rejected'] + a['declined']['either']} cases where either verdict is allowed, it accepted {word(a['verdicts']['either accepted']) if a['verdicts']['either accepted'] else 'none'} and rejected
+{word(a['verdicts']['either rejected']) if a['verdicts']['either rejected'] else 'none'}. {declines(a)}
 
 On [Mathlib]({mathlib['job']}),
 the kernel checked {a['mathlib']['checked']:,} declarations and admitted {word(a['mathlib']['axioms'])} axioms after

@@ -186,7 +186,7 @@ source can make a tactic choose another proof.
 
 **Diesis 2.3.0 placed 5th of 45** in the
 [2 January 2027 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/53223709733).
-It gave no wrong verdict. It declined one test that comes from a newer Lean than 4.38.0-rc1, the version it reads. These results
+It gave no wrong verdict. It declined one test from a version of Lean newer than 4.38.0-rc1. These results
 include startup on Lean 4.38.0-rc1 with eight workers. The Arena runs a native
 build of the same source. These tools run on the .NET runtime, which needs more
 time to start.

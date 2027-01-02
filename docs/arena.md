@@ -9,7 +9,7 @@ workers check it, which [2.2.0 refuses](changes.md#changes-in-220). No test of t
 <!-- the Arena: written by scripts/update-reports.py -->
 **Diesis 2.3.0 placed 5th of 45** in the [2 January 2027 Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/53223709733).
 It gave the expected verdict on 504 of the 505 tests that have one: it accepted
-all 268 valid files and rejected 236 of the 237 invalid ones. It declined one test that comes from a newer Lean than 4.38.0-rc1, the version it reads.
+all 268 valid files and rejected 236 of the 237 invalid ones. It declined one test from a version of Lean newer than 4.38.0-rc1.
 It checked Mathlib on Lean 4.38.0-rc1 in **13.58 seconds** using eight workers.
 
 ## Published Mathlib results
@@ -49,7 +49,7 @@ include process startup. Wall time measures how long each check took.
 **Diesis 2.3.0** accepted all 268 valid inputs and rejected 236 of the 237 invalid
 ones in the [published Arena results](https://arena.lean-lang.org/results.json).
 Of the 12 cases where either verdict is allowed, it accepted five and rejected
-seven. There was one decline, and no timeout.
+seven. There was one decline and no timeout.
 
 On [Mathlib](https://github.com/leanprover/lean-kernel-arena/actions/runs/53167043392/job/164645439625),
 the kernel checked 812,809 declarations and admitted four axioms after

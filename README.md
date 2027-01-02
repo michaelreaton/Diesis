@@ -287,7 +287,7 @@ Lean 4.38.0-rc1 and the same type of machine, from runs on different days:
 [Diesis 2.3.0](https://github.com/leanprover/lean-kernel-arena/actions/runs/53167043392/job/164645439625) on 1 January 2027,
 [Lean's kernel](https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679) on 19 December 2026.
 
-In that Arena, **Diesis 2.3.0 placed 5th of 45** on 2 January 2027 and gave the expected verdict on 504 of the 505 tests that have one. It declined one test that comes from a newer Lean than 4.38.0-rc1, the version it reads.
+In that Arena, **Diesis 2.3.0 placed 5th of 45** on 2 January 2027 and gave the expected verdict on 504 of the 505 tests that have one. It declined one test from a version of Lean newer than 4.38.0-rc1.
 The first four have no wrong verdict either and use fewer instructions; by time on the clock, ten other checkers without a wrong verdict are faster.
 [The ranking and all figures](docs/arena.md)
 <!-- end of the Arena -->
