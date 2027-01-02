@@ -259,7 +259,7 @@ public sealed class LargeFilesTests : IDisposable
 
     private JsonNode Found => JsonNode.Parse(File.ReadAllText(Report))!;
 
-    private JsonArray Rows => Found["Tests"]![0]!["Rows"]!.AsArray();
+    private JsonArray Rows => Found["Tests"]![0]![nameof(Rows)]!.AsArray();
 
     // What is true of a file with the large one in it, and of none that is asked about alone.
     private string InTheLargeFile => $"[ $(wc -c < \"$1\") -gt {new FileInfo(Large).Length} ]";
