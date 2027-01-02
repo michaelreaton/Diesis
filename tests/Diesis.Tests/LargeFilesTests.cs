@@ -298,10 +298,10 @@ public sealed class LargeFilesTests : IDisposable
     public void Each_wrong_file_needs_the_right_one_at_the_same_place()
     {
         Begin();
-        // One right part has no answer, or one is rejected. All others are as they have to be.
-        foreach (int exit in (int[])[137, 1])
+        // One right part has no answer, or one is rejected, or one wrong file has no answer. All others are as they have to be.
+        foreach ((string what, int exit) in ((string, int)[])[("!", 137), ("!", 1), ("", 137)])
         {
-            Write("mood", $"if ! grep -q '\"wrong\"' \"$1\" && {InTheLargeFile} && mkdir \"$D/once\" 2> /dev/null; then exit {exit}; fi");
+            Write("mood", $"if {what} grep -q '\"wrong\"' \"$1\" && {InTheLargeFile} && mkdir \"$D/once\" 2> /dev/null; then exit {exit}; fi");
             Assert.Equal(2, Ask());
             Assert.Equal(5, Rows.Count(static row => (bool)row!["AsExpected"]!));
             Directory.Delete(Path.Combine(_dir, "once"));
@@ -328,6 +328,10 @@ public sealed class LargeFilesTests : IDisposable
     {
         Begin();
         Write("mood", "if ! grep -q '\"wrong\"' \"$1\"; then exit 137; fi");
+        Assert.Equal(2, Ask());
+        Assert.Empty(Rows);
+        // Or about the whole file, the first time that it is asked. Everything after that is as it has to be.
+        Write("mood", "if mkdir \"$D/once\" 2> /dev/null; then exit 137; fi");
         Assert.Equal(2, Ask());
         Assert.Empty(Rows);
     }
@@ -363,6 +367,40 @@ public sealed class LargeFilesTests : IDisposable
         Assert.Empty(Directory.GetDirectories(_dir, "large-*"));
     }
 
+    [Fact]
+    public void A_checker_cannot_change_itself_by_mistake()
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess) return; // an administrator may write everywhere
+        Begin();
+        Write("mood", "printf lenient > checker/settings; touch checker/more");
+        Assert.Equal(0, Ask());
+    }
+
+    [Fact]
+    public void Who_may_run_a_program_belongs_to_what_it_is()
+    {
+        if (OperatingSystem.IsWindows()) return; // the name says it there
+        Begin();
+        Assert.Equal(0, Ask());
+        string hash = (string)Found["Programs"]!;
+        File.SetUnixFileMode(Path.Combine(_dir, "checker/run.sh"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Assert.Equal(0, Ask());
+        Assert.NotEqual(hash, (string)Found["Programs"]!);
+    }
+
+    /// <summary>At the end the large file is what it was. In between it had another name in it, and everything else was right.</summary>
+    [Fact]
+    public void A_large_file_that_changes_for_a_while_has_no_report()
+    {
+        if (OperatingSystem.IsWindows()) return; // nobody can write to an open file there
+        Begin();
+        Write("first", File.ReadAllText(Large));
+        Write("second", File.ReadAllText(Large).Replace("copy1", "copy9", StringComparison.Ordinal));
+        Write("mood", $"if {InTheLargeFile}; then cat \"$D/first\" > \"$D/large.ndjson\"; else cat \"$D/second\" > \"$D/large.ndjson\"; fi");
+        Assert.Equal(2, Ask());
+        Assert.False(File.Exists(Report));
+    }
+
     /// <summary>Something writes the large file again while the tests run. In the last row another one takes its name, and the first one is still open.</summary>
     [Theory]
     [InlineData("printf Z | dd of=\"$D/large.ndjson\" bs=1 seek=5000 conv=notrunc 2> /dev/null")] // no number any more
@@ -390,12 +428,27 @@ public sealed class LargeFilesTests : IDisposable
         Assert.Equal(1, AskAgain("LargeFilesTest=1 bash checker/run.sh \"$IN\""));
     }
 
-    [Fact]
-    public void A_link_to_another_folder_is_not_copied()
+    [Theory]
+    [InlineData("settings", 0)]
+    [InlineData("../checker/settings", 0)]
+    [InlineData("../mood", 2)]
+    public void What_lies_outside_of_the_folder_is_not_copied(string program, int exit)
+    {
+        Begin();
+        Assert.Equal(exit, LargeFiles.Program.Main(["--run", "if grep -q '\"wrong\"' \"$IN\"; then exit 1; fi", "--in", Path.Combine(_dir, "checker"), "--programs", program, "--large", Large, "--scratch", _dir, "--report", Report, WrongFile]));
+        Assert.Equal(exit == 0, File.Exists(Report));
+    }
+
+    /// <summary>The first one leads back to where it is. The other one would do no harm, and is refused as well.</summary>
+    [Theory]
+    [InlineData(".")]
+    [InlineData("more")]
+    public void A_link_to_another_folder_is_not_copied(string to)
     {
         if (OperatingSystem.IsWindows()) return; // not everybody may make one there
         Begin();
-        Directory.CreateSymbolicLink(Path.Combine(_dir, "checker", "elsewhere"), _dir);
+        Directory.CreateDirectory(Path.Combine(_dir, "more"));
+        Directory.CreateSymbolicLink(Path.Combine(_dir, "checker", "elsewhere"), Path.Combine(_dir, to));
         Assert.Equal(2, Ask());
         Assert.Equal(0, Asked);
         Assert.Empty(Directory.GetDirectories(_dir, "large-*"));
@@ -428,7 +481,6 @@ public sealed class LargeFilesTests : IDisposable
 
         Assert.Equal(64, LargeFiles.Program.Main(["--run", "exit 0", "--large", Large, "--report", Report, WrongFile]));
         foreach (string[] no in (string[][])[["--larg", "x"], ["--large", "x"], ["--workers"]]) Assert.Equal(64, Ask([.. no, WrongFile]));
-        Assert.Equal(2, Ask("--programs", "..", WrongFile));
         List(("one", WrongFile), ("two", null));
         Assert.Equal(2, Ask(list));
         List(("one", WrongFile), ("two", Path.Combine(_dir, "gone.ndjson")));
