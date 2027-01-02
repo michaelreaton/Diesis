@@ -477,11 +477,7 @@ internal static partial class WhoDecidesSamples
         /// <summary>The list is made with what is given, by methods that only .NET has.</summary>
         public static string OfCopied(Copied copied) => copied.First;
 
-        public static string OfFilledList(Notes notes) => notes.First;
-
         public static string OfFilledTable(Notes notes) => notes.OfNumber(1);
-
-        public static string OfFilledQueue(Notes notes) => notes.Next;
 
         /// <summary>Only .NET has classes behind this one. Nobody here asks for all of them.</summary>
         public static int OfIterators(IEnumerable<int> all) => all.ToList().Count;
@@ -521,6 +517,11 @@ internal static partial class WhoDecidesSamples
         }
 
         public static string OfNumber(int number) => string.Concat((object)number, "!");
+
+        /// <summary>Only the object itself fills them, and nobody else has them.</summary>
+        public static string OfFilledList(Notes notes) => notes.First;
+
+        public static string OfFilledQueue(Notes notes) => notes.Next;
 
         public static string OfSealed(Ticket ticket) => string.Concat(ticket, "!");
 
