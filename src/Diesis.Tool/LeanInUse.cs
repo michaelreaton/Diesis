@@ -65,8 +65,11 @@ internal static class LeanInUse
 
     private static string? OfExport(string path)
     {
+        // A pipe has no length. What is read from it here is gone for the kernel, and who only opens and closes it ends the program that writes to it.
+        if ((File.ResolveLinkTarget(path, returnFinalTarget: true) ?? new FileInfo(path)) is FileInfo { Exists: true, Length: 0 }) return null;
         byte[] start = new byte[FirstLine];
         using FileStream plain = File.OpenRead(path);
+        if (!plain.CanSeek) return null;
         using Stream file = IsCompressed(plain) ? new GZipStream(plain, CompressionMode.Decompress) : plain;
         int length = Array.IndexOf(start, (byte)'\n', 0, file.ReadAtLeast(start, start.Length, throwOnEndOfStream: false));
         if (length < 0) return null;

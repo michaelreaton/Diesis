@@ -4804,7 +4804,7 @@ public sealed class ExportReader
         }
         catch (JsonException) when (_line == 1 && CompressedExport.IsCompressed(line))
         {
-            throw Error(ExportErrorCode.Compressed, "It is unpacked where it is given as a file. From anywhere else, unpack it first, as with gzip -d.");
+            throw Error(ExportErrorCode.Compressed, "It is unpacked once, where it is given as a file. From anywhere else, or if it was compressed twice, unpack it first, as with gzip -d.");
         }
         catch (JsonException ex)
         {

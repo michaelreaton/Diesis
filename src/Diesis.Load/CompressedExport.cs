@@ -82,15 +82,18 @@ internal sealed class CompressedExport : Stream
         return new CompressedExport(file, name);
     }
 
-    /// <summary>How long the text of the file is, or less: four bytes of the file say it, which have no room for more than 4 GB.</summary>
+    /// <summary>How long the text of the file is, or less: four bytes of the file say it, which have no room for more than 4 GB, and a pipe does not say it.</summary>
     public static long LengthOf(string path)
     {
         using FileStream file = File.OpenRead(path);
-        if (!IsCompressed(file) || file.Length < Beginning + End) return file.Length;
+        if (!file.CanSeek) return 0;
+        // Asked once: another program may change the file now.
+        long size = file.Length;
+        if (size < Beginning + End || !IsCompressed(file)) return size;
         Span<byte> length = stackalloc byte[sizeof(uint)];
-        file.Position = file.Length - length.Length;
+        file.Position = size - length.Length;
         file.ReadExactly(length);
-        return Math.Max(BinaryPrimitives.ReadUInt32LittleEndian(length), file.Length);
+        return Math.Max(BinaryPrimitives.ReadUInt32LittleEndian(length), size);
     }
 
     /// <summary>Reads what stands before the compressed part. False when this is no such beginning, or the file has no room for an end.</summary>

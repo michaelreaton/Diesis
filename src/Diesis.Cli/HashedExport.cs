@@ -26,16 +26,18 @@ internal sealed class HashedExport : ReadOnceStream
     public static HashedExport Open(string path, out Stream lines)
     {
         var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
-        bool isCompressed = CompressedExport.IsCompressed(file);
-        var export = new HashedExport(file);
+        HashedExport? export = null;
         try
         {
+            bool isCompressed = CompressedExport.IsCompressed(file);
+            export = new HashedExport(file);
             lines = isCompressed ? CompressedExport.Of(export, path) : export;
             return export;
         }
         catch
         {
-            export.Dispose();
+            export?.Dispose();
+            file.Dispose();
             throw;
         }
     }

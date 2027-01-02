@@ -13,6 +13,7 @@ using Diesis.Cli;
 using Diesis.Kernel;
 using Diesis.Load;
 using Xunit;
+using SecondKernel = Diesis.Second.SecondKernel;
 
 namespace Diesis.Tests;
 
@@ -312,5 +313,58 @@ public sealed class CompressedExportTests : IDisposable
         Assert.Equal(CheckExport.ExitDeclined, exit);
         Assert.Contains("DECLINED  the export is compressed: ", output, StringComparison.Ordinal);
         Assert.Contains("unpack it first", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_file_that_was_compressed_twice_is_declined_and_the_report_says_what_to_do()
+    {
+        (int exit, string output, _) = Cli.Run("--check-export", Write("twice.ndjson.gz.gz", Pack(Pack(Gate))));
+        Assert.Equal(CheckExport.ExitDeclined, exit);
+        Assert.Contains("if it was compressed twice, unpack it first", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>The file can change between the two kernels. The thread of the second one may not end the program then.</summary>
+    [Fact]
+    public void The_second_kernel_hands_an_error_of_reading_to_its_caller()
+    {
+        byte[] file = Pack(Gate);
+        file[^5] ^= 1;
+        using Stream lines = CompressedExport.Of(new MemoryStream(file), "a.ndjson.gz");
+        IOException error = Assert.ThrowsAny<IOException>(() => SecondKernel.Check(lines));
+        Assert.Contains("a.ndjson.gz", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_comparison_names_the_old_file_if_that_one_is_damaged()
+    {
+        byte[] damaged = Pack(Gate);
+        damaged[^5] ^= 1;
+        string old = Write("old.ndjson.gz", damaged), changed = Write("new.ndjson", Gate);
+        (int exit, _, string error) = Cli.Run("--compare", old, changed);
+        Assert.Equal(CheckExport.ExitNoInput, exit);
+        Assert.StartsWith($"diesis: cannot read {old}", error, StringComparison.Ordinal);
+    }
+
+    /// <summary>Linux has a file that can be opened and not read from its beginning.</summary>
+    [Fact]
+    public void A_file_that_cannot_be_read_is_closed_again()
+    {
+        const string Unreadable = "/proc/self/mem";
+        if (!OperatingSystem.IsLinux()) return;
+        Assert.ThrowsAny<IOException>(() => HashedExport.Open(Unreadable, out _));
+        Assert.DoesNotContain(Directory.GetFiles("/proc/self/fd"), IsIt);
+
+        // Other tests open and close files at the same time, so a handle of the list may be gone.
+        static bool IsIt(string handle)
+        {
+            try
+            {
+                return File.ResolveLinkTarget(handle, returnFinalTarget: false)?.FullName.EndsWith("/mem", StringComparison.Ordinal) == true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
     }
 }
