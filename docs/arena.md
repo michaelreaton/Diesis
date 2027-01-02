@@ -64,7 +64,7 @@ and without `--second off` a second kernel checks a small file again, for at mos
 
 | What | When | What it changes |
 |---|---|---|
-| The first thread checks the file alone | until it has taken 131,072 steps or one second | A small file is accepted or refused before there are workers |
+| The first thread checks the file alone | with at most 1,048,576 terms, until it has taken 131,072 steps or one second | A file that is finished within both is accepted or refused before there are workers |
 | The workers start at once, types are admitted ahead of the checks that they rest on, and declarations that say the same are checked once | with more than 1,048,576 terms, and in a smaller file once the first thread has used up its share | The order of the checks, and which thread makes them |
 | An admission ahead is given up and made again after the checks | after three seconds | The order |
 | Declarations of related names are checked together | from 12.8 million terms on behind the last built-in | The order. A check that takes more than 1,048,576 steps is put off to the end, in the order of the file |
@@ -72,7 +72,7 @@ and without `--second off` a second kernel checks a small file again, for at mos
 | Terms of one shape get a common number, which the memories use as a key | from 524,288 terms on, if there is memory for it and the processor has BMI2 and SSE4.2 | What is found again |
 | Workers keep more before they begin with an empty memory | from about 16.8 million terms on with eight workers, by how much memory is free | What is found again. Larger tables are used from 1,048,576 terms on |
 
-A file that breaks the format is rejected by the reader. None of the above is asked before anything else is rejected: if the workers do not accept a file, one thread checks it again from the beginning, and only that run can reject. So what has to be shown is that the workers never
+The reader can reject a malformed record before anything is checked, and a first line that it does not understand is declined. None of the above is asked before anything else is rejected: if the workers do not accept a file, one thread checks it again from the beginning, and only that run can reject. So what has to be shown is that the workers never
 accept what one thread refuses. Why that is so is written in [the design notes](design.md#11-checking-on-several-threads). It is not proved.
 
 **What we tried.** The wrong exports of the Arena are small: the longest has 87,709 lines, and a line has at most one term. So we put them into large right ones with [a program for that](../tools/Diesis.LargeFiles/README.md), each at the beginning,

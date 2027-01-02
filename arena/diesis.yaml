@@ -10,18 +10,19 @@ description: |
 
   Every export goes through the same program and the same command. For everybody else,
   `diesis --check-export FILE --jobs 8 --second off` uses the same kernel and shares the
-  work in the same way. A file that breaks the format is rejected by the reader. What was
-  read is checked by up to eight workers. If they do not accept it, it is checked again on
-  one thread, which decides the verdict.
+  work in the same way. The reader can reject a malformed record before anything is
+  checked. What was read is checked by up to eight workers. If they do not accept it, it
+  is checked again on one thread, which decides the verdict.
 
-  How the work is shared depends on the size. An export that needs few steps is finished
-  by the first thread. With more than 1,048,576 terms the workers start at once, and types
-  are admitted ahead of the checks that they rest on. With some 13 million behind the last
-  built-in declaration, those of related names are checked together, too. None of the
-  Arena's wrong exports has so many terms. So @large-tests@ of them were put into a right
-  export with @large-terms@ terms, and @larger-tests@ into one with @larger-terms@, at the
-  beginning, in the middle and at the end. Each was rejected, and a part of it that is
-  right was accepted at the same place.
+  How the work is shared depends on the size. With more than 1,048,576 terms the workers
+  start at once, and types are admitted ahead of the checks that they rest on. A smaller
+  export begins on the first thread, and can be finished there within 131,072 steps and
+  one second. With some 13 million terms behind the last built-in declaration, those of
+  related names are checked together, too. None of the Arena's wrong exports has so many
+  terms. So @large-tests@ of them were put into a right export with @large-terms@ terms,
+  and @larger-tests@ into one with @larger-terms@, at the beginning, in the middle and
+  at the end. Each was rejected, and a part of it that is right was accepted at the same
+  place.
 
   The [design notes](https://github.com/michaelreaton/Diesis/blob/@REV@/docs/design.md)
   describe the reduction order, universe comparisons and differences from Lean.
