@@ -58,12 +58,15 @@ public sealed class PlacesThatAreOneTests
     /// <param name="Given">What the caller gives for a place. Null when this kind cannot be over it.</param>
     private sealed record Kind(string Name, string Type, string? Write, string? Read, bool IsItself, Func<Place, string, Content, string?> Given)
     {
+        /// <summary>The type on which the method is called, when this is what it is called on.</summary>
+        public string? CalledOn { get; init; }
+
         /// <summary>One that can be over every place.</summary>
         public static Kind Anywhere(string name, string type, string? write, string? read, string given) => new(name, type, write, read, false, (_, there, c) => string.Format(null, given, c.Name, there, Field(c)));
 
         /// <summary>One that is a place of its own.</summary>
         public static Kind Itself(string name, string type, string? write, string? read, params (string Place, string Given)[] places)
-            => new(name, type, write, read, true, (place, _, _) => places.FirstOrDefault(p => p.Place == place.Name).Given);
+            => new(name, type, write, read, true, (place, _, c) => places.FirstOrDefault(p => p.Place == place.Name).Given is { } given ? string.Format(null, given, c.Name, "", Field(c)) : null);
     }
 
     private static readonly Kind[] Kinds =
@@ -88,9 +91,15 @@ public sealed class PlacesThatAreOneTests
         Kind.Itself("IDictionary`2", "IDictionary<int, {0}> {1}", "{1}[1] = ", null, ("a dictionary", "map")),
         Kind.Itself("class", "Has{2} {1}", "{1}.It = ", "{1}.It", ("an object of a class", "has")),
         Kind.Itself("object", "object {1}", null, "({1} is {0} value ? value : default)", ("a value in an object", "box")),
+        Kind.Itself("object of a class", "object {1}", "((Has{2}){1}).It = ", "({1} is Has{2} has ? has.It : default)", ("an object of a class", "has")),
+        // The struct is a copy, but what a reference in it leads to is not. Only a called method can write there.
+        Kind.Itself("struct", "With{2} {1}", null, "{1}.Get()", ("an object of a class", "new With{2} {{ Has = (Has{2})(object)has }}")),
+        Kind.Anywhere("struct with a memory", "WithAll{2} {1}", null, "{1}.All.Span[0]", "new WithAll{2} {{ All = new Over<{0}>(() => new Span<{0}>(ref {1})).Memory }}"),
+        // A method is given the place of the struct, or the object, that it is called on.
+        Kind.Anywhere(This, "", "this = ", "this", "{1}") with { CalledOn = "{0}" },
+        Kind.Itself("this of a class", "", "It = ", "It", ("an object of a class", "has")) with { CalledOn = "Has{2}" },
     ];
 
-    /// <summary>The method of a struct, which is given the place of the struct. A caller calls it on that.</summary>
     private const string This = "this of a struct";
 
     private sealed record Pair(string Name, string Code, string Calls, string[] Callers, string Type, string Kinds);
@@ -107,18 +116,18 @@ public sealed class PlacesThatAreOneTests
 
     /// <summary>A method for two kinds, and a caller for each place that both can be over.</summary>
     /// <param name="number">What makes the names different.</param>
-    /// <param name="written">What is written. Null for the struct that the method is called on.</param>
-    /// <param name="read">What is read. Null for the struct that the method is called on.</param>
+    /// <param name="written">What is written.</param>
+    /// <param name="read">What is read.</param>
     /// <param name="contents">What stands there.</param>
-    private static Pair PairOf(int number, Kind? written, Kind? read, (Content Written, Content Read) contents)
+    private static Pair PairOf(int number, Kind written, Kind read, (Content Written, Content Read) contents)
     {
         (Content a, Content b) = contents;
-        string name = $"M{number}", way = read?.Read is { } text ? Filled(text, b, "b") : "this";
-        string write = written is null ? "this = " : Filled(written.Write!, a, "a"), ends = string.Format(null, b.Read, way.StartsWith("First(", StringComparison.Ordinal) ? "each" : way);
+        string name = $"M{number}", way = Filled(read.Read!, b, "b");
+        string write = Filled(written.Write!, a, "a"), ends = string.Format(null, b.Read, way.StartsWith("First(", StringComparison.Ordinal) ? "each" : way);
         ends = way.StartsWith("First(", StringComparison.Ordinal) ? $"foreach ({b.Name} each in b) return {ends}; return -1;" : $"return {ends};";
-        string[] takes = [.. new[] { written is null ? null : Filled(written.Type, a, "a"), read is null ? null : Filled(read.Type, b, "b") }.OfType<string>()];
-        if (read?.Name == "out") write = $"b = {b.One}; {write}";
-        bool isStatic = written is not null && read is not null;
+        string[] takes = [.. new[] { written.CalledOn is null ? Filled(written.Type, a, "a") : null, read.CalledOn is null ? Filled(read.Type, b, "b") : null }.OfType<string>()];
+        if (read.Name == "out") write = $"b = {b.One}; {write}";
+        bool isStatic = written.CalledOn is null && read.CalledOn is null;
         string code = $"    public {(isStatic ? "static " : "")}int {name}({string.Join(", ", takes)}) {{ {write}{a.Nine}; {ends} }}\n";
         var calls = new StringBuilder();
         List<string> callers = [];
@@ -133,20 +142,22 @@ public sealed class PlacesThatAreOneTests
                 string? first = Given(written, a), second = Given(read, b);
                 if (first is null || second is null) continue;
                 string caller = $"{name}Is{callers.Count}";
-                string call = isStatic ? $"Methods.{name}({first}, {second})" : written is null ? $"{first}.{name}({second})" : $"{second}.{name}({first})";
+                string call = isStatic ? $"Methods.{name}({first}, {second})" : written.CalledOn is not null ? $"{first}.{name}({second})" : $"{second}.{name}({first})";
                 calls.Append($"    public static int {caller}() {{ {place.Made(owner)} return {call}; }}\n");
                 callers.Add(caller);
 
-                string? Given(Kind? kind, Content content)
+                string? Given(Kind kind, Content content)
                 {
                     bool isShown = !isFirst && content != owner;
                     string there = isShown ? $"Unsafe.As<{owner.Name}, {content.Name}>(ref {place.There(owner)})" : place.There(content);
                     // Whether an array of the one type is one of the other type as well is for .NET to say.
-                    return kind is null ? there : kind.Given(place, there, content) is not { } given ? null : isShown && kind.IsItself ? $"({Filled(kind.Type, content, "").Trim()})(object){given}" : given;
+                    return kind.Given(place, there, content) is not { } given ? null
+                        : isShown && kind.IsItself ? kind.CalledOn is { } type ? $"(({Filled(type, content, "")})(object){given})" : $"({Filled(kind.Type, content, "").Trim()})(object){given}" : given;
                 }
             }
         }
-        return new Pair(name, code, calls.ToString(), [.. callers], isStatic ? "Methods" : written is null ? a.Name : b.Name, $"{written?.Name ?? This} of {a.Name}, {read?.Name ?? This} of {b.Name}");
+        string type = written.CalledOn is { } ofWritten ? Filled(ofWritten, a, "") : read.CalledOn is { } ofRead ? Filled(ofRead, b, "") : "Methods";
+        return new Pair(name, code, calls.ToString(), [.. callers], type, $"{written.Name} of {a.Name}, {read.Name} of {b.Name}");
 
         static string Filled(string text, Content content, string parameter) => string.Format(null, text, content.Name, parameter, Field(content));
     }
@@ -169,11 +180,21 @@ public sealed class PlacesThatAreOneTests
         }
 
         public sealed class Home { public Both Both; }
-        public sealed class HasSeat { public Seat It; }
-        public sealed class HasCoupon { public Coupon It; }
-        public sealed class HasInt { public int It; }
-        public sealed class HasUint { public uint It; }
-        public sealed class HasString { public string It; }
+        public sealed partial class HasSeat { public Seat It; }
+        public sealed partial class HasCoupon { public Coupon It; }
+        public sealed partial class HasInt { public int It; }
+        public sealed partial class HasUint { public uint It; }
+        public sealed partial class HasString { public string It; }
+        public struct WithSeat { public HasSeat Has; public readonly Seat Get() => Has.It; }
+        public struct WithCoupon { public HasCoupon Has; public readonly Coupon Get() => Has.It; }
+        public struct WithInt { public HasInt Has; public readonly int Get() => Has.It; }
+        public struct WithUint { public HasUint Has; public readonly uint Get() => Has.It; }
+        public struct WithString { public HasString Has; public readonly string Get() => Has.It; }
+        public struct WithAllSeat { public Memory<Seat> All; }
+        public struct WithAllCoupon { public Memory<Coupon> All; }
+        public struct WithAllInt { public Memory<int> All; }
+        public struct WithAllUint { public Memory<uint> All; }
+        public struct WithAllString { public Memory<string> All; }
         public sealed class PocketSeat { public Memory<Seat> All; }
         public sealed class PocketCoupon { public Memory<Coupon> All; }
         public sealed class PocketInt { public Memory<int> All; }
@@ -199,17 +220,18 @@ public sealed class PlacesThatAreOneTests
         List<Pair> pairs = [];
         foreach ((Content, Content) contents in Contents)
         {
-            foreach (Kind? written in Kinds.Where(static k => k.Write is not null).Append(null))
+            foreach (Kind written in Kinds.Where(static k => k.Write is not null))
             {
-                foreach (Kind? read in Kinds.Where(static k => k.Read is not null).Append(null))
+                foreach (Kind read in Kinds.Where(static k => k.Read is not null))
                 {
-                    // Nothing is called on two structs, and a number or a text has no method of ours. A text in an object is the text itself.
-                    if (written is null && read is null || ((written is null || read is null) && contents.Item1 != Seat) || (read?.Name == "object" && contents.Item1 == Text)) continue;
+                    // No method is called on two things, and a number or a text has no method of ours. A text in an object is the text itself.
+                    if ((written.CalledOn is not null && read.CalledOn is not null) || ((written.Name == This || read.Name == This) && contents.Item1 != Seat) || (read.Name == "object" && contents.Item1 == Text)) continue;
                     pairs.Add(PairOf(pairs.Count, written, read, contents));
                 }
             }
         }
-        string code = Types + "public struct Seat\n{\n    public string Name; public int Row;\n" + Of("Seat") + "}\n\npublic struct Coupon\n{\n    public string Text; public int Worth;\n" + Of("Coupon") + "}\n\npublic static class Methods\n{\n" + Of("Methods")
+        string code = Types + "public struct Seat\n{\n    public string Name; public int Row;\n" + Of("Seat") + "}\n\npublic struct Coupon\n{\n    public string Text; public int Worth;\n" + Of("Coupon") + "}\n\n"
+            + string.Concat(pairs.Select(static p => p.Type).Where(static t => t.StartsWith("Has", StringComparison.Ordinal)).Distinct().Select(t => $"public sealed partial class {t}\n{{\n{Of(t)}}}\n\n")) + "public static class Methods\n{\n" + Of("Methods")
             + "}\n\npublic static class Calls\n{\n" + string.Concat(pairs.Select(static p => p.Calls)) + "}\n";
         string folder = Directory.CreateTempSubdirectory("places").FullName;
         try
@@ -241,7 +263,7 @@ public sealed class PlacesThatAreOneTests
             Assert.True(wrong.Count == 0, $"{wrong.Count} of {pairs.Count} have a model without a condition:\n{string.Concat(wrong.Take(40))}");
             Assert.True(refused.Count == 0, $"{refused.Count} refused:\n{string.Join("", refused.Take(60))}");
             Assert.Equal(AskedForMore, more);
-            Assert.Equal((842, 600), (pairs.Count, conditions));
+            Assert.Equal((1243, 812), (pairs.Count, conditions));
         }
         finally
         {
@@ -265,13 +287,26 @@ public sealed class PlacesThatAreOneTests
 
     /// <summary>What kind of thing a parameter is, by the name that it has above. Null for a value, which is no place.</summary>
     private static string? KindOf(CodeParameter parameter)
-        => parameter.IsThis && parameter.Way != ParameterWay.Value ? This
+        => parameter.IsThis ? parameter.Way != ParameterWay.Value ? This : parameter.IsPlace ? "this of a class" : null
             : parameter.Way != ParameterWay.Value ? parameter.Way.ToString().ToLowerInvariant()
-            : parameter.IsTested && !parameter.Type.IsReference ? "object"
-            : !parameter.IsPlace ? null
+            : parameter.IsTested ? parameter.Type.IsReference ? "object of a class" : "object"
+            : !parameter.IsPlace ? HasAReference(parameter.Type) ? "struct" : null
             : parameter.Type.Kind == CilTypeKind.Array ? "array"
             : parameter.Type is { Kind: CilTypeKind.Generic, Element.Text: { } text } && text.StartsWith("System.", StringComparison.Ordinal) ? text[(text.LastIndexOf('.') + 1)..]
             : "class";
+
+    /// <summary>Whether a struct has something in it that a caller can have as well.</summary>
+    private static bool HasAReference(CilType type)
+    {
+        try
+        {
+            return CodeTypes.Of(type).HasReferences;
+        }
+        catch (NotModeledException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>A kind of parameter that is new here has to be paired with all others above.</summary>
     [Fact]
@@ -280,7 +315,7 @@ public sealed class PlacesThatAreOneTests
         string path = CompiledCodeSupport.Samples(true);
         using var library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
-        HashSet<string> known = [.. Kinds.Select(static k => k.Name), This], met = [];
+        HashSet<string> known = [.. Kinds.Select(static k => k.Name)], met = [];
         foreach (CilMethod method in samples.Metadata.TypeDefinitions.Where(t => !samples.IsMadeByCompiler(t)).SelectMany(t => CilMethod.OfType(samples, t)).Where(static m => m.Address != 0))
         {
             if (method.Parameters.All(p => KindOf(p) is not { } seen || met.Contains(seen))) continue;
@@ -296,7 +331,7 @@ public sealed class PlacesThatAreOneTests
             foreach (CodeParameter parameter in model.Method.Parameters)
                 if (KindOf(parameter) is { } kind && met.Add(kind)) Assert.True(known.Contains(kind), $"{method.Display} is given a {kind} ({parameter.Type.Text})");
         }
-        Assert.Equal(known.Except(["class with a memory"]).Order(), met.Order());
+        Assert.Equal(known.Except(["class with a memory", "struct with a memory"]).Order(), met.Order());
     }
 
     /// <summary>A model is silent about a field that it has no type for, and a memory can be over that, too.</summary>
