@@ -38,6 +38,10 @@ internal sealed class GivesNullToItself { public int[] IsNull; public GivesNullT
 
 internal sealed class GivesOneToItself { private readonly int[] _isThere; private GivesOneToItself(int[] items) { _isThere = items; } public GivesOneToItself() : this([1]) { } public int Length() => _isThere.Length; }
 
+internal abstract class HasABase { private readonly int[] _isThere = [1]; public int Length() => _isThere.Length; }
+
+internal sealed class BeginsByItself : HasABase { private readonly int _times; private BeginsByItself(int times) { _times = times; } public BeginsByItself() : this(2) { } public int Times() => _times * Length(); }
+
 internal sealed class Shown { public int[] IsNull; public Shown() { Look(in IsNull); } private static void Look(in int[] items) => _ = items; public int Length() => IsNull.Length; }
 
 internal sealed class FilledByOut { private readonly int[] _isThere; public FilledByOut(int value) { Fill(out _isThere, value); } private static void Fill(out int[] items, int value) => items = [value]; public int Length() => _isThere.Length; }

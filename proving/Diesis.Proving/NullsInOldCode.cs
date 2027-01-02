@@ -867,7 +867,7 @@ internal sealed partial class NullsInOldCode
                 if (use.IsOut) ShowEmpty(state);
                 if (_toWrite is not null) foreach (FieldDefinitionHandle field in use.Read.Intersect(_toWrite).Except(state.Written)) nulls.Find(field);
             }
-            state = state with { Written = isOfSameClass && _toWrite is not null ? _toWrite : state.Written.Union(use.Written) };
+            state = state with { Written = state.Written.Union(isOfSameClass && _toWrite is not null ? _toWrite : use.Written) };
         }
 
         /// <summary>An exception can come. Then .NET still runs the finalizer, on the object as it is now.</summary>
