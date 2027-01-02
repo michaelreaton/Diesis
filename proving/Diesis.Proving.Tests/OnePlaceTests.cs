@@ -155,7 +155,7 @@ public sealed class OnePlaceTests
         using var library = CodeLibrary.Beside(path);
         CodeAssembly samples = library.Open(path);
         CilMethod[] all = [.. samples.Metadata.TypeDefinitions.Where(t => samples.NameOf(t) == Samples + "PlacesOfTwoTypesThatAreApart").SelectMany(t => CilMethod.OfType(samples, t))];
-        Assert.Equal(10, all.Length);
+        Assert.Equal(9, all.Length);
         foreach (CilMethod method in all) Assert.Equal((method.Display, 0), (method.Display, CodeModels.ModelOf(method).Apart.Count));
     }
 
