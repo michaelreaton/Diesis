@@ -144,6 +144,42 @@ public partial class EndsOfMemoryTests(Xunit.Abstractions.ITestOutputHelper outp
         Assert.Equal(there.Order(StringComparer.Ordinal), asked.Order(StringComparer.Ordinal));
     }
 
+    /// <summary>In the constructor of an exception the longer one of two texts counts, whichever way it comes from. A field of the object can have any, and a static field has the one that it was given.</summary>
+    [Theory]
+    [InlineData(20, new[] { "Field" })]
+    [InlineData((1 << 20) + 1, new[] { "First", "Last", "Field", "Static" })]
+    public void In_the_constructor_of_an_exception_the_longer_of_two_texts_counts(int length, string[] refused)
+    {
+        string folder = Directory.CreateTempSubdirectory("diesis-").FullName;
+        try
+        {
+            string path = WrittenCSharp.Compile($$"""
+                using System;
+
+                public static class Kept { public const string Text = "{{new string('x', length)}}"; public static readonly string Same = Text; }
+
+                public sealed class First : Exception { public readonly string Line; public First(bool a) : base("x") { string line = a ? Kept.Text : "few"; Line = line + "."; } }
+                public sealed class Last : Exception { public readonly string Line; public Last(bool a) : base("x") { string line = a ? "few" : Kept.Text; Line = line + "."; } }
+                public sealed class Field : Exception { public readonly string Line; public Field(bool a) : base("x") { Line = "many"; string line = a ? Line : "few"; Line = line + "."; } }
+                public sealed class Static : Exception { public Static(bool a) : base(Kept.Same + (a ? "." : "!")) { } }
+
+                public static class Use
+                {
+                    public static int ThrowsFirst(bool a) { try { throw new First(a); } catch (First) { return 1; } catch (Exception) { return 2; } }
+                    public static int ThrowsLast(bool a) { try { throw new Last(a); } catch (Last) { return 1; } catch (Exception) { return 2; } }
+                    public static int ThrowsField(bool a) { try { throw new Field(a); } catch (Field) { return 1; } catch (Exception) { return 2; } }
+                    public static int ThrowsStatic(bool a) { try { throw new Static(a); } catch (Static) { return 1; } catch (Exception) { return 2; } }
+                }
+                """, folder, "Longer");
+            foreach (string method in (string[])["First", "Last", "Field", "Static"])
+            {
+                if (!refused.Contains(method)) Assert.NotEmpty(CompiledCodeTests.ModelsOf(path, "Use.Throws" + method).Methods);
+                else Assert.Equal(Text, Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, "Use.Throws" + method)).Construct);
+            }
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     /// <summary>Nothing is read from there: .NET looks at the length first.</summary>
     [Fact]
     public void A_span_and_a_memory_can_have_more_elements_than_an_array()
