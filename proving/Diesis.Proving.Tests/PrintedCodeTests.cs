@@ -371,21 +371,10 @@ public sealed partial class PrintedCodeTests
     /// <summary>The compiler of the newest SDK that is there, and what it makes of this code.</summary>
     private static Assembly Compiled(string code)
     {
-        string framework = RuntimeEnvironment.GetRuntimeDirectory(), root = Path.GetFullPath(Path.Combine(framework, "..", "..", ".."));
-        string compiler = Directory.GetDirectories(Path.Combine(root, "sdk")).Select(static d => Path.Combine(d, "Roslyn", "bincore", "csc.dll")).Where(File.Exists)
-            .MaxBy(static f => Version.TryParse(Path.GetFileName(f.Split(Path.DirectorySeparatorChar)[^4]).Split('-')[0], out Version? version) ? version : new Version())!;
         string folder = Directory.CreateTempSubdirectory("printed").FullName;
         try
         {
-            string source = Path.Combine(folder, "Printed.cs"), made = Path.Combine(folder, $"Printed{Guid.NewGuid():N}.dll");
-            File.WriteAllText(source, code);
-            File.WriteAllLines(Path.Combine(folder, "all.rsp"), ["-nologo", "-target:library", "-nostdlib", $"-out:\"{made}\"", $"-r:\"{typeof(PrintedForms).Assembly.Location}\"",
-                .. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Where(f => f.StartsWith(framework, StringComparison.Ordinal)).Select(static f => $"-r:\"{f}\""), $"\"{source}\""]);
-            using Process run = Process.Start(new ProcessStartInfo(Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"), [compiler, $"@{Path.Combine(folder, "all.rsp")}"]) { RedirectStandardOutput = true })!;
-            string said = run.StandardOutput.ReadToEnd();
-            run.WaitForExit();
-            Assert.True(run.ExitCode == 0, $"{said}\n{code}");
-            return Assembly.Load(File.ReadAllBytes(made));
+            return Assembly.Load(File.ReadAllBytes(WrittenCSharp.Compile(code, folder, $"Printed{Guid.NewGuid():N}", typeof(PrintedForms).Assembly.Location)));
         }
         finally
         {

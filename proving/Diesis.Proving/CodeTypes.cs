@@ -502,17 +502,16 @@ internal static partial class CodeTypes
     /// <param name="types">What is known of the types of the program.</param>
     /// <param name="whole">What is there, and its type in the code. An array or an object has just the elements and fields of its type, unlike a place of which only a reference is known.</param>
     /// <param name="shown">The type of what the reference refers to, or of an element of the span.</param>
-    /// <param name="isInArray">Whether what is shown is known to be in an array, as it is with a memory. Then it is in no field that the model leaves out.</param>
-    public static bool MayLeadInto(LoadedTypes types, (ModelType Type, CilType Code) whole, (ModelType Type, CilType Code) shown, bool isInArray = false)
+    public static bool MayLeadInto(LoadedTypes types, (ModelType Type, CilType Code) whole, (ModelType Type, CilType Code) shown)
     {
         ModelType there = WithoutNull(whole.Type);
         // A key and a value of a dictionary. There is no reference to a key.
-        if (PairOfDictionary(whole.Code) is var (_, kept)) return MayLeadTo(types, (there.Element!.Parts[^1].Type, kept), shown, isInArray);
+        if (PairOfDictionary(whole.Code) is var (_, kept)) return MayLeadTo(types, (there.Element!.Parts[^1].Type, kept), shown);
         // And an array of a class can be one of a class that is derived from it.
-        if (there.Element is { } element) return MayLeadTo(types, (element, ElementIn(whole.Code)), shown, isInArray) || MayBeOne(WithoutNull(element), WithoutNull(shown.Type));
+        if (there.Element is { } element) return MayLeadTo(types, (element, ElementIn(whole.Code)), shown) || MayBeOne(WithoutNull(element), WithoutNull(shown.Type));
         // What a property of an interface gives has no place.
-        return there.Parts.Any(f => f.Getter is null && f.Home is not null && MayBeReferredTo(f.Home, f.Handle) && MayLeadTo(types, (f.Type, f.Code!), shown, isInArray))
-            || (!isInArray && there.Record is { Definition: var (home, _) } record && record.FieldsLeftOut.Any(f => MayBeReferredTo(home, f.Handle) && (f.Code is null || types.MayLieIn(f.Code, shown.Code))));
+        return there.Parts.Any(f => f.Getter is null && f.Home is not null && MayBeReferredTo(f.Home, f.Handle) && MayLeadTo(types, (f.Type, f.Code!), shown))
+            || (there.Record is { Definition: var (home, _) } record && record.FieldsLeftOut.Any(f => MayBeReferredTo(home, f.Handle) && (f.Code is null || types.MayLieIn(f.Code, shown.Code))));
     }
 
     /// <summary>
@@ -520,10 +519,10 @@ internal static partial class CodeTypes
     /// given another one. That a place can also have null is a mark of C#, and no other place. <c>MemoryMarshal.AsBytes</c> and <c>MemoryMarshal.Cast</c> show the bytes of numbers as other numbers, so for what has no object in it
     /// the types say nothing.
     /// </summary>
-    public static bool MayLeadTo(LoadedTypes types, (ModelType Type, CilType Code) place, (ModelType Type, CilType Code) shown, bool isInArray = false)
+    public static bool MayLeadTo(LoadedTypes types, (ModelType Type, CilType Code) place, (ModelType Type, CilType Code) shown)
     {
         ModelType there = WithoutNull(place.Type);
-        return there == WithoutNull(shown.Type) || (types.MayBeNumbers(place.Code) && types.MayBeNumbers(shown.Code)) || (!there.CanBeNull && MayLeadInto(types, place, shown, isInArray));
+        return there == WithoutNull(shown.Type) || (types.MayBeNumbers(place.Code) && types.MayBeNumbers(shown.Code)) || (!there.CanBeNull && MayLeadInto(types, place, shown));
     }
 
     /// <summary>The type of the elements of an array, a list, a span or a memory.</summary>
