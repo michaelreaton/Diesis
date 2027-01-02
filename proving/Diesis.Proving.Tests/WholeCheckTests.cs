@@ -34,8 +34,6 @@ public class WholeCheckTests
             _terms = Made("ExprArena", _levels);
             Checker = Made("TypeChecker", Made("Env"), _terms);
             CilMethod add = assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == "Diesis.TypeChecker").SelectMany(t => CilMethod.OfType(assembly, t)).Single(static m => m.Name == "AddDeclaration");
-            // This is the one that `diesis --model` writes: of a delegate that a method is given, it knows who gives it.
-            add = CodeModels.Closest(add);
             CodeModels.InMemoryWithCallees(add);
             // The one that stands in a file of Lean. It knows the classes of the objects that the methods of the kernel give each other.
             _model = CodeModels.InMemoryOf(CodeModels.Closest(add));
