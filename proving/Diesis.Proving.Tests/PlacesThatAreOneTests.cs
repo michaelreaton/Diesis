@@ -338,4 +338,82 @@ public sealed class PlacesThatAreOneTests
             Directory.Delete(folder, recursive: true);
         }
     }
+
+    /// <summary>A type that gets a model one day, and of which nobody has said then what it can be over, can be over everything. No type is like that today, so the question is asked directly here, with a set for which somebody has made the model of an array.</summary>
+    [Fact]
+    public void A_thing_that_nobody_has_said_anything_about_can_be_one_place_with_all_others()
+    {
+        string folder = Directory.CreateTempSubdirectory("places").FullName;
+        try
+        {
+            string path = WrittenCSharp.Compile("using System; using System.Collections.Generic; public sealed class Things { public HashSet<int> New; public long[] Row; public List<long> List; public Dictionary<long, long> Table; public Memory<long> Memory; public long Number; }",
+                folder, "Things");
+            using var library = CodeLibrary.Beside(path);
+            CodeAssembly assembly = library.Open(path);
+            Dictionary<string, CilType> codes = assembly.Metadata.FieldDefinitions.Select(assembly.Metadata.GetFieldDefinition).ToDictionary(f => assembly.Metadata.GetString(f.Name), f => f.DecodeSignature(assembly.Types, CilContext.None));
+            var unknown = MethodTranslator.GroundOf(isWithin: false, isInABox: false, ModelType.ArrayOf(ModelType.Bits32), codes["New"]);
+            Assert.Equal(MethodTranslator.Ground.Unknown, unknown.Ground);
+            foreach ((string name, bool isWithin, bool isInABox, MethodTranslator.Ground ground) in new[]
+            {
+                ("Row", false, false, MethodTranslator.Ground.Itself), ("List", false, false, MethodTranslator.Ground.Itself), ("Table", false, false, MethodTranslator.Ground.Itself),
+                ("Memory", false, false, MethodTranslator.Ground.Anywhere), ("Number", true, false, MethodTranslator.Ground.Anywhere), ("Number", true, true, MethodTranslator.Ground.InABox),
+            })
+            {
+                var other = MethodTranslator.GroundOf(isWithin, isInABox, CodeTypes.Of(codes[name]), codes[name]);
+                Assert.Equal((name, ground), (name, other.Ground));
+                Assert.True(MethodTranslator.MayMeet(library.LoadedTypes, unknown, other) && MethodTranslator.MayMeet(library.LoadedTypes, other, unknown), name);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>A memory that is taken out of an array or a list can be over the same as another one, also where neither shows anything of the type that the other shows.</summary>
+    [Fact]
+    public void A_memory_out_of_an_array_can_be_over_a_place_of_another_type()
+    {
+        string folder = Directory.CreateTempSubdirectory("places").FullName;
+        try
+        {
+            string path = WrittenCSharp.Compile(Types + """
+                public struct Seat { public string Name; public int Row; }
+                public struct Coupon { public string Text; public int Worth; }
+
+                public static class Methods
+                {
+                    public static int Clear(Memory<Seat> a, Memory<Coupon> b) { a.Span[0] = default; return b.Span[0].Worth; }
+                    public static int OutOfAnArray(Memory<Seat>[] a, Memory<Coupon> b) => Clear(a[0], b);
+                    public static int OutOfAList(List<Memory<Seat>> a, Memory<Coupon> b) => Clear(a[0], b);
+                    public static int TheOtherOne(Memory<Seat> a, Memory<Coupon>[] b) => Clear(a, b[0]);
+                }
+
+                public static class Calls
+                {
+                    private static Memory<Seat> SeatOf(Home home) => new Over<Seat>(() => new Span<Seat>(ref home.Both.Seat)).Memory;
+                    private static Memory<Coupon> CouponOf(Home home) => new Over<Coupon>(() => new Span<Coupon>(ref home.Both.Coupon)).Memory;
+
+                    public static int Clear() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.Clear(SeatOf(home), CouponOf(home)); }
+                    public static int OutOfAnArray() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.OutOfAnArray([SeatOf(home)], CouponOf(home)); }
+                    public static int OutOfAList() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.OutOfAList([SeatOf(home)], CouponOf(home)); }
+                    public static int TheOtherOne() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.TheOtherOne(SeatOf(home), [CouponOf(home)]); }
+                }
+                """, folder, "Places");
+            Type running = Assembly.Load(File.ReadAllBytes(path)).GetType("Calls")!;
+            using var library = CodeLibrary.Beside(path);
+            CodeAssembly assembly = library.Open(path);
+            // With two places each would be 1.
+            foreach (string name in (string[])["Clear", "OutOfAnArray", "OutOfAList", "TheOtherOne"]) Assert.Equal((name, 0), (name, running.GetMethod(name)!.Invoke(null, null)));
+            Assert.Equal((0, 1), Assert.Single(ModelOf("Clear").Apart) is var apart ? (apart.First, apart.Second) : default);
+            foreach (string name in (string[])["OutOfAnArray", "OutOfAList", "TheOtherOne"])
+                Assert.Equal((name, MethodTranslator.OnePlace), (name, Assert.Throws<NotModeledException>(() => ModelOf(name)).Construct));
+
+            MethodModel ModelOf(string name) => CodeModels.ModelOf(Assert.Single(CodeModels.Find(assembly, "Methods." + name)));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
 }

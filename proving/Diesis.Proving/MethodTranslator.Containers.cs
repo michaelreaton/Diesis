@@ -68,7 +68,7 @@ internal sealed partial class MethodTranslator
     {
         LoadedTypes types = _method.Assembly.Library.LoadedTypes;
         return CodeTypes.MayBeOne(one.Type, other.Type) || IsShownIn(one, other) || IsShownIn(other, one)
-            || MayMeet(GroundOf(isWithin: false, isInABox: false, one.Type, one.Code), GroundOf(isWithin: false, isInABox: false, other.Type, other.Code));
+            || MayMeet(types, GroundOf(isWithin: false, isInABox: false, one.Type, one.Code), GroundOf(isWithin: false, isInABox: false, other.Type, other.Code));
 
         // A dictionary has no element that a reference leads to, but a pair.
         bool IsShownIn((ModelType Type, CilType Code) shown, (ModelType Type, CilType Code) whole)
