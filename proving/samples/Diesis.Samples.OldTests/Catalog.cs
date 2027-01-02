@@ -88,6 +88,8 @@ internal static class Catalog
         nameof(OldTests.SignAndFinalizer) => static _ => OldTests.SignAndFinalizer(),
         nameof(OldTests.SignAndFinalizers) => static _ => OldTests.SignAndFinalizers(),
         nameof(OldTests.SignWithConsole) => static _ => OldTests.SignWithConsole(),
+        nameof(OldTests.SignWithInput) => static _ => OldTests.SignWithInput(),
+        nameof(OldTests.SignAndObjectForOthers) => static _ => OldTests.SignAndObjectForOthers(),
         nameof(OldTests.SignAndFinalizerWithTimer) => static _ => OldTests.SignAndFinalizerWithTimer(),
         nameof(OldTests.SignAndFinalizersForEver) => static _ => OldTests.SignAndFinalizersForEver(),
         nameof(OldTests.SignAndNotWaited) => static _ => OldTests.SignAndNotWaited(),

@@ -32,7 +32,12 @@ internal static class WatchedTest
 
     // With these .NET loads a library of somebody else, or calls a function in one.
     private static readonly string[] s_native = ["System.Runtime.InteropServices.NativeLibrary.", "System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer", "System.Runtime.InteropServices.Marshal.Prelink",
-        "System.Runtime.Loader.AssemblyLoadContext.LoadUnmanagedDllFromPath", "System.Type.GetTypeFromProgID", "System.Type.GetTypeFromCLSID", "System.Reflection.Emit.DynamicILGenerator.EmitCalli", "System.Reflection.Emit.RuntimeILGenerator.EmitCalli"];
+        "System.Runtime.InteropServices.Marshal.GetIDispatchForObject", "System.Runtime.InteropServices.Marshal.GetIUnknownForObject", "System.Runtime.InteropServices.Marshal.GetComInterfaceForObject",
+        "System.Runtime.Loader.AssemblyLoadContext.LoadUnmanagedDllFromPath", "System.Type.GetTypeFromProgID", "System.Type.GetTypeFromCLSID", "System.Reflection.Emit.DynamicILGenerator.EmitCalli",
+        "System.Reflection.Emit.RuntimeILGenerator.EmitCalli"];
+
+    // When an assembly of .NET needs its first function of the system, .NET asks here whether the program wants to find the library itself. That needs `NativeLibrary.SetDllImportResolver`, which is one of the above.
+    private const string AsksForLibrary = "System.Runtime.InteropServices.NativeLibrary.LoadLibraryCallbackStub";
 
     // And with these it calls something back at a time of its own, and nothing tells that it will.
     private static readonly string[] s_later = ["System.AppDomain.add_ProcessExit", "System.AppDomain.add_DomainUnload", "System.Runtime.Loader.AssemblyLoadContext.add_Unloading", "System.Threading.ThreadPool.RegisterWaitForSingleObject",
@@ -68,7 +73,7 @@ internal static class WatchedTest
         {
             OldTestModule module = answer.Modules[part.Key];
             bool isOfDotnet = module.Path.StartsWith(dotnet, StringComparison.Ordinal);
-            RequireNone(part.Where(m => isOfDotnet ? s_native.Any(n => m.Name.StartsWith(n, StringComparison.Ordinal)) : m.IsNative).Select(static m => m.Name), "calls something that is not .NET");
+            RequireNone(part.Where(m => isOfDotnet ? m.Name != AsksForLibrary && s_native.Any(n => m.Name.StartsWith(n, StringComparison.Ordinal)) : m.IsNative).Select(static m => m.Name), "calls something that is not .NET");
             if (isOfDotnet) RequireNone(part.Select(static m => m.Name).Where(static m => s_later.Any(l => m.StartsWith(l, StringComparison.Ordinal))), Later);
             if (module.IsDynamic) continue;
             RequireFile(module.Path, $"runs {part.First().Name}");

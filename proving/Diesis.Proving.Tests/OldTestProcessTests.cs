@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Tracing;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -31,19 +32,20 @@ public class OldTestProcessTests
     [InlineData("", "the .deps.json of this program")]
     [InlineData("/there/is/no.deps.json", "the .deps.json of this program. There is none at /there/is/no.deps.json")]
     public void Without_the_files_of_the_program_there_is_no_answer(string list, string missing)
-        => Assert.Contains(missing, Assert.Throws<CodeNotReadException>(() => OldTestProcess.Command(list, "answer")).Message, StringComparison.Ordinal);
+        => Assert.Contains(missing, Assert.Throws<CodeNotReadException>(() => OldTestProcess.Command(list, "answer", "0")).Message, StringComparison.Ordinal);
 
-    /// <summary>The input of the process ends when the program is gone that has started it.</summary>
+    /// <summary>The pipe with the question ends when the program is gone that has started the process.</summary>
     [Fact]
     public void A_process_ends_when_nobody_waits_for_it()
     {
         string answer = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        using var process = new Process { StartInfo = OldTestProcess.Command(OldTestProcess.ListOfThisProgram, answer) };
+        using var question = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+        using var process = new Process { StartInfo = OldTestProcess.Command(OldTestProcess.ListOfThisProgram, answer, question.GetClientHandleAsString()) };
         process.Start();
-        OldTestProcess.QuestionOf(Old("Endless"), "").Write(process.StandardInput.BaseStream);
-        process.StandardInput.Flush();
+        question.DisposeLocalCopyOfClientHandle();
+        OldTestProcess.QuestionOf(Old("Endless"), "").Write(question);
         Assert.Equal("It has begun.", process.StandardOutput.ReadLine());
-        process.StandardInput.Close();
+        question.Dispose();
         process.WaitForExit();
         Assert.Equal(1, process.ExitCode);
         Assert.False(File.Exists(answer));
@@ -109,7 +111,10 @@ public class OldTestProcessTests
         [
             "System.Attribute.Equals", "System.Attribute.GetHashCode", "System.Diagnostics.Tracing.EventSource.AddProviderEnumKind", "System.Diagnostics.Tracing.ManifestBuilder.CreateManifestString",
             "System.Reflection.CustomAttribute.AddCustomAttributes", "System.Reflection.Emit.DynamicILGenerator.GetTokenFor", "System.Reflection.FieldInfo.SetValue", "System.Reflection.MdFieldInfo.GetValueDirect",
-            "System.Runtime.CompilerServices.AsyncMethodBuilderCore.GetAsyncStateMachineDescription", "System.RuntimeType.InvokeMember", "System.Type.GetEnumData", "System.ValueType.Equals",
+            "System.Runtime.CompilerServices.AsyncMethodBuilderCore.GetAsyncStateMachineDescription",
+            // Windows asks there for an object that it has from `Marshal.GetIDispatchForObject`, and a test that calls this is refused.
+            .. OperatingSystem.IsWindows() && Environment.Version.Major >= 11 ? ["System.Runtime.InteropServices.IDispatchHelpers.GetDispatchFieldValue", "System.Runtime.InteropServices.IDispatchHelpers.SetDispatchFieldValue"] : Array.Empty<string>(),
+            "System.RuntimeType.InvokeMember", "System.Type.GetEnumData", "System.ValueType.Equals",
         ], found);
     }
 

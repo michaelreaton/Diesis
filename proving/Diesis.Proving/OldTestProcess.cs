@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -34,7 +35,7 @@ internal static class OldTestProcess
         OldTestQuestion question = QuestionOf(test, reason);
         try
         {
-            (int exit, string said) = Start(Command(ListOfThisProgram, answer), question, answer);
+            (int exit, string said) = Start(question, answer);
             if (!File.Exists(answer) || OldTestAnswer.Read(answer) is not { } read)
                 throw new CodeNotReadException($"The old test has a process of its own, and that ended before the test was done, with exit code {exit}. {(said.Length == 0 ? "It wrote nothing." : "It wrote last:\n" + said)}");
             if (read.Outcome == OldTestOutcome.Refused) throw new CodeNotReadException(read.Text);
@@ -61,8 +62,11 @@ internal static class OldTestProcess
     internal static string ListOfThisProgram => (AppContext.GetData("APP_CONTEXT_DEPS_FILES") as string ?? "").Split(';')[0];
 
     /// <summary>The command line with which this program was started, but with another program to begin with.</summary>
+    /// <param name="list">The file in which the build has written which assemblies the program has.</param>
+    /// <param name="answer">Where the answer belongs.</param>
+    /// <param name="question">The end of a pipe from which the process reads the question. It goes on as long as the pipe is open.</param>
     [RequiresAssemblyFiles("It starts the program in the file of this assembly.")]
-    internal static ProcessStartInfo Command(string list, string answer)
+    internal static ProcessStartInfo Command(string list, string answer, string question)
     {
         const string List = ".deps.json";
         string dotnet = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
@@ -73,7 +77,7 @@ internal static class OldTestProcess
         var start = new ProcessStartInfo(dotnet)
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, WorkingDirectory = Environment.CurrentDirectory,
-            ArgumentList = { "exec", "--depsfile", list, "--runtimeconfig", settings, typeof(OldTestProcess).Assembly.Location, OldTestRun.Command, answer },
+            ArgumentList = { "exec", "--depsfile", list, "--runtimeconfig", settings, typeof(OldTestProcess).Assembly.Location, OldTestRun.Command, answer, question },
         };
         foreach (string name in start.Environment.Keys.Where(static n => s_ofOthers.Any(o => n.EndsWith("_" + o, StringComparison.OrdinalIgnoreCase))).ToArray()) start.Environment.Remove(name);
         // Each method is compiled when it is called, and none becomes a part of another.
@@ -82,9 +86,12 @@ internal static class OldTestProcess
         return start;
     }
 
-    private static (int Exit, string Said) Start(ProcessStartInfo start, OldTestQuestion question, string answer)
+    [RequiresAssemblyFiles("It starts the program in the file of this assembly.")]
+    private static (int Exit, string Said) Start(OldTestQuestion question, string answer)
     {
-        using var process = new Process { StartInfo = start };
+        // Not the standard input: the process waits at the pipe until nobody is here any more, and on Windows everybody waits with it who asks what kind of input there is. Each program does that when it begins.
+        using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+        using var process = new Process { StartInfo = Command(ListOfThisProgram, answer, input.GetClientHandleAsString()) };
         var last = new Queue<string>();
         process.OutputDataReceived += (_, line) => Keep(line.Data);
         process.ErrorDataReceived += (_, line) => Keep(line.Data);
@@ -99,12 +106,13 @@ internal static class OldTestProcess
         bool hasEnded = false;
         try
         {
+            input.DisposeLocalCopyOfClientHandle();
+            process.StandardInput.Close();
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             try
             {
-                question.Write(process.StandardInput.BaseStream);
-                process.StandardInput.BaseStream.Flush();
+                question.Write(input);
             }
             catch (IOException)
             {

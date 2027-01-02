@@ -347,6 +347,30 @@ internal sealed class OldTests
         Console.WriteLine(Console.In.ReadLine());
     }
 
+    /// <summary>There is nobody who could write something.</summary>
+    public static void SignWithInput()
+    {
+        Sign();
+        using Stream input = Console.OpenStandardInput();
+        Require(Console.IsInputRedirected && input.ReadByte() < 0);
+    }
+
+    /// <summary>With these, code in another language can ask an object for its fields. Only Windows has them, and the others throw an exception.</summary>
+    public static void SignAndObjectForOthers()
+    {
+        Sign();
+        foreach ((string name, object[] given) in new (string, object[])[] { ("GetIDispatchForObject", ["text"]), ("GetIUnknownForObject", ["text"]), ("GetComInterfaceForObject", ["text", typeof(IComparable)]) })
+        {
+            try
+            {
+                typeof(Marshal).GetMethod(name, Type.GetTypeArray(given))!.Invoke(null, given);
+            }
+            catch (TargetInvocationException)
+            {
+            }
+        }
+    }
+
     public static void SignAndFinalizerWithTimer()
     {
         Sign();

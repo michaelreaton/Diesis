@@ -19,6 +19,7 @@ using System.Security;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace Diesis.Proving;
 
@@ -31,7 +32,7 @@ namespace Diesis.Proving;
 /// </remarks>
 internal static class OldTestRun
 {
-    /// <summary>The argument with which this program is started for it. The path for the answer follows.</summary>
+    /// <summary>The argument with which this program is started for it. The path for the answer follows, and the pipe with the question.</summary>
     public const string Command = "--old-test";
 
     private const string Changed = "It loads the assemblies of a project by their paths.";
@@ -46,10 +47,12 @@ internal static class OldTestRun
     [FeatureGuard(typeof(RequiresAssemblyFilesAttribute))]
     private static bool IsSupported { get; } = RuntimeFeature.IsDynamicCodeSupported;
 
-    /// <summary>Runs the test that the standard input names, and writes what ran. The input stays open as long as the one who asks is there.</summary>
-    public static int Start(string path)
+    /// <summary>Runs the test that the question names, and writes what ran.</summary>
+    /// <param name="path">Where the answer belongs.</param>
+    /// <param name="pipe">From where the question comes. It stays open as long as the one who asks is there.</param>
+    public static int Start(string path, string pipe)
     {
-        if (IsSupported) Run(path);
+        if (IsSupported) Run(path, pipe);
         Console.Error.WriteLine("This build of Diesis cannot run a test.");
         return 1;
     }
@@ -58,9 +61,10 @@ internal static class OldTestRun
     [RequiresAssemblyFiles(Changed)]
     [RequiresDynamicCode(Changed)]
     [RequiresUnreferencedCode(Changed)]
-    private static void Run(string path)
+    private static void Run(string path, string pipe)
     {
-        Stream input = Console.OpenStandardInput();
+        // Not with a class for pipes: what .NET has compiled for that before the test would not be seen when the test uses it.
+        var input = new FileStream(new SafeFileHandle(nint.Parse(pipe, CultureInfo.InvariantCulture), ownsHandle: true), FileAccess.Read, bufferSize: 0);
         OldTestQuestion question = OldTestQuestion.Read(input);
         // Nobody waits for the answer any more when the one who has asked is gone.
         new Thread(() =>

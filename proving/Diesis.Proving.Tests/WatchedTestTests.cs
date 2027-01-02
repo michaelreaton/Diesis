@@ -38,6 +38,7 @@ public class WatchedTestTests
     [InlineData("TypeOfAField")]
     [InlineData("CallThatIsNotMade")]
     [InlineData("SignWithConsole")]
+    [InlineData("SignWithInput")]
     public void A_test_that_runs_nothing_else_is_replaced(string oldTest)
     {
         ClaimResult result = Run(oldTest);
@@ -266,6 +267,7 @@ public class WatchedTestTests
     [InlineData("SignAndFinalizersForEver", "finalizers that make new ones again and again", "Nobody can see what the last one runs")]
     [InlineData("SignAndLibrary", "calls something that is not .NET: System.Runtime.InteropServices.NativeLibrary.TryLoad", "Nobody can see what runs there")]
     [InlineData("SignAndDelegateOfAddress", "calls something that is not .NET: System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer", "Nobody can see what runs there")]
+    [InlineData("SignAndObjectForOthers", "System.Runtime.InteropServices.Marshal.GetIDispatchForObject, System.Runtime.InteropServices.Marshal.GetIUnknownForObject, System.Runtime.InteropServices.Marshal.GetComInterfaceForObject", "Nobody can see what runs there")]
     [InlineData("SignAndAddress", "calls something that is not .NET: a function by its address in Diesis.Samples.OldTests.OldTests.SignAndAddress()", "Nobody can see what runs there")]
     [InlineData("SignAndWrittenAddress", "calls something that is not .NET: System.Reflection.Emit.DynamicILGenerator.EmitCalli", "Nobody can see what runs there")]
     [InlineData("SignAndEndOfProcess", "gives .NET something to call at another time: System.AppDomain.add_ProcessExit", "Nobody can see what runs there")]

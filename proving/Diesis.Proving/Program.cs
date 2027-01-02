@@ -10,7 +10,7 @@ namespace Diesis.Proving;
 internal static class Program
 {
     // An old test that runs here has to be the first one that uses any other assembly. So that question stands in a method of its own.
-    internal static int Main(string[] args) => args is [OldTestRun.Command, { } answer] ? OldTestRun.Start(answer) : Command(args);
+    internal static int Main(string[] args) => args is [OldTestRun.Command, { } answer, { } question] ? OldTestRun.Start(answer, question) : Command(args);
 
     private static int Command(string[] args)
     {
