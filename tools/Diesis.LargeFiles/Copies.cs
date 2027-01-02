@@ -23,7 +23,9 @@ internal static class Copies
 
     private sealed record Line(byte[] Text, LineKind Kind, List<(Number Kind, long To)> Points);
 
-    public static void Write(byte[] small, int copies, string path)
+    public static void Write(byte[] small, int copies, string path) => Whole.Write(path, file => Write(small, copies, file));
+
+    private static void Write(byte[] small, int copies, FileStream file)
     {
         var tables = new Tables();
         var lines = new List<Line>();
@@ -86,7 +88,6 @@ internal static class Copies
             }
         }
 
-        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20);
         file.Write(small, 0, header);
         foreach (Line line in lines)
             if (line.Kind is LineKind.Name or LineKind.Level) WriteLine(file, line.Text);

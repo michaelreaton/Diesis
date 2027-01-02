@@ -44,7 +44,8 @@ internal sealed class SmallFile
     /// <summary>How many lines come after the header.</summary>
     public int Lines => _lines.Count;
 
-    public int Declarations => _lines.Count(line => line.Kind == LineKind.Declaration);
+    /// <summary>How many declarations are put in with the first lines of the file.</summary>
+    public int DeclarationsIn(Plan plan, int lines) => Enumerable.Range(0, lines).Count(i => _lines[i].Kind == LineKind.Declaration && !plan.Dropped.Contains(i));
 
     /// <summary>The number of lines before the declaration, by its number from one.</summary>
     public int LinesBefore(int declaration)

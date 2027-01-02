@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
@@ -37,8 +38,10 @@ internal sealed class LargeFile : IDisposable
         var tables = new Tables();
         List<long> declared = [];
         long end = 0;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (ReadOnlyMemory<byte> lines in Chunks(0))
         {
+            hash.AppendData(lines.Span);
             ReadOnlySpan<byte> rest = lines.Span;
             while (!rest.IsEmpty)
             {
@@ -65,7 +68,11 @@ internal sealed class LargeFile : IDisposable
             }
         }
         Total = tables.Counts;
+        Contents = Convert.ToHexStringLower(hash.GetHashAndReset());
     }
+
+    /// <summary>The SHA-256 of the file as it was read.</summary>
+    public string Contents { get; }
 
     public Counts Total { get; }
 
@@ -86,10 +93,14 @@ internal sealed class LargeFile : IDisposable
     {
         Place place = Places[at];
         using var to = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 0);
+        // Another file that took the place of this one must not be taken for it, so it is read again with its hash each time.
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[Chunk];
         for (long done = 0; done < place.Offset;)
         {
             int read = RandomAccess.Read(_file, buffer.AsSpan(0, (int)Math.Min(Chunk, place.Offset - done)), done);
+            if (read == 0) throw new EndOfStreamException();
+            hash.AppendData(buffer, 0, read);
             to.Write(buffer, 0, read);
             done += read;
         }
@@ -97,10 +108,22 @@ internal sealed class LargeFile : IDisposable
         // A few pieces at a time, each on a thread of its own, written in their order.
         foreach (ReadOnlyMemory<byte>[] pieces in Chunks(place.Offset).Chunk(4))
         {
+            foreach (ReadOnlyMemory<byte> piece in pieces) hash.AppendData(piece.Span);
             var moved = new Bytes[pieces.Length];
-            Parallel.For(0, pieces.Length, i => moved[i] = Move(pieces[i].Span, place.Counts, size));
+            try { Parallel.For(0, pieces.Length, i => moved[i] = Move(pieces[i].Span, place.Counts, size)); }
+            catch (AggregateException) when (!IsTheSame()) { throw Changed(); } // it could be read before
             foreach (Bytes piece in moved) to.Write(piece.Written);
         }
+        if (Convert.ToHexStringLower(hash.GetHashAndReset()) != Contents) throw Changed();
+    }
+
+    private static IOException Changed() => new("The large file has changed since it was read first.");
+
+    private bool IsTheSame()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (ReadOnlyMemory<byte> lines in Chunks(0)) hash.AppendData(lines.Span);
+        return Convert.ToHexStringLower(hash.GetHashAndReset()) == Contents;
     }
 
     private static Bytes Move(ReadOnlySpan<byte> lines, Counts from, Counts by)
