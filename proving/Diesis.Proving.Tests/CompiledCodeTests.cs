@@ -75,7 +75,7 @@ public class CompiledCodeTests
     private const string Texts = "Diesis.Samples.Payment.new Diesis.Samples.Payment.Plus Diesis.Samples.Payment.IsIn Diesis.Samples.Label Diesis.Samples.Named Diesis.Samples.Texts Diesis.Samples.Refused.OfText Diesis.Samples.Refused.Text";
 
     /// <summary>Fields and results that may be null.</summary>
-    private const string Nulls = "Diesis.Samples.Parcel Diesis.Samples.Voucher Diesis.Samples.Impatient Diesis.Samples.Errand Diesis.Samples.Address Diesis.Samples.Reservoir";
+    private const string Nulls = "Diesis.Samples.Parcel Diesis.Samples.Voucher Diesis.Samples.Impatient Diesis.Samples.Errand Diesis.Samples.Address Diesis.Samples.Reservoir Diesis.Samples.HandedNull Diesis.Samples.OldParameters.Questions";
 
     /// <summary>Objects of any type that are tested for one, as in <c>Equals(object)</c>.</summary>
     private const string OfOneType = "Diesis.Samples.Mark Diesis.Samples.Badge Diesis.Samples.Tested";
@@ -110,11 +110,14 @@ public class CompiledCodeTests
     /// <summary>Calculations with a <c>long</c> that is 1 or 0 because of a condition.</summary>
     private const string WideBools = "Diesis.Samples.WideBools";
 
+    /// <summary>Uses of an object that is null, where it is certain which exception comes. The models of two of them have a condition.</summary>
+    private const string OneFailure = "Diesis.Samples.OneFailure", OneFailureOfReals = "Diesis.Samples.OneFailureOfReals";
+
     /// <summary>Structs that are filled field by field. The model of a method that reads one such struct and fills another has a condition.</summary>
     private const string Filled = "Diesis.Samples.FieldByField";
     private const string FilledWithReals = "Diesis.Samples.FieldByFieldOfReals";
 
-    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or Filled or FilledWithReals;
+    private static bool HasConditions(string type) => type is BigIntegers or Lookups or Written or OneFailure or OneFailureOfReals or Filled or FilledWithReals;
 
     /// <summary>Counts of bits. The kernel can calculate them, and so it can what a <c>double</c> is made of.</summary>
     private const string Bits = "Diesis.Samples.Bits Diesis.Samples.DoublesOfBits";
@@ -152,6 +155,8 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 40, 450)]
     [InlineData(WideBools, true, 40, 550)]
     [InlineData(WideBools, false, 40, 550)]
+    [InlineData(OneFailure, true, 40, 900)]
+    [InlineData(OneFailure, false, 40, 900)]
     [InlineData(Filled, true, 24, 450)]
     [InlineData(Filled, false, 24, 450)]
     [InlineData(ArrayMethods, true, 24, 350)]
@@ -252,6 +257,10 @@ public class CompiledCodeTests
     [InlineData(Meeting, false, 400, 2900)]
     [InlineData(WideBools, true, 400, 4200)]
     [InlineData(WideBools, false, 400, 4200)]
+    [InlineData(OneFailure, true, 400, 5000)]
+    [InlineData(OneFailure, false, 400, 5000)]
+    [InlineData(OneFailureOfReals, true, 400, 2000)]
+    [InlineData(OneFailureOfReals, false, 400, 2000)]
     [InlineData(Filled, true, 400, 7000)]
     [InlineData(Filled, false, 400, 7000)]
     [InlineData(FilledWithReals, true, 1000, 1500)]
@@ -664,9 +673,9 @@ public class CompiledCodeTests
     }
 
     [Theory]
-    [InlineData("OfNull", "an argument that is null")]
-    [InlineData("OfNullToo", "an argument that is null")]
-    [InlineData("OfNullUnmarked", "an argument that is null")]
+    [InlineData("KeptNull", "a field for an array or object that others have")]
+    [InlineData("KeptNullAsked", "a field for an array or object that others have")]
+    [InlineData("CallsItselfWithNull", "a method that calls itself with a place, an array or an object")]
     [InlineData("OfNoFunction", "an argument that is null")]
     [InlineData("Turned", "two references that may be to one place")]
     [InlineData("ByReference", "a reference to a reference")]
@@ -677,7 +686,6 @@ public class CompiledCodeTests
     [InlineData("AskedInAMethod", "a struct with an array or object that is cleared")]
     [InlineData("UsedForNothing", "a struct with an array or object that is cleared")]
     [InlineData("Shared", "a field for an array or object that others have")]
-    [InlineData("Unmarked", "a test whether a field is null")]
     [InlineData("UnmarkedAny", "a test whether a field is null")]
     [InlineData("LastGiven", "a loop that gives a variable an object that may be null")]
     [InlineData("LastInAField", "a loop that gives a variable an object that may be null")]

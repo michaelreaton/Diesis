@@ -82,7 +82,7 @@ internal sealed partial class MethodTranslator
         }
         CilType below = from.Assembly.Types.GetTypeFromDefinition(from.Assembly.Metadata, from.Type, 0);
         if (own.Arguments.Count > 0) below = from.Assembly.Types.GetGenericInstantiation(below, [.. own.Arguments]);
-        return new CilMethod(callee.Assembly, callee.Handle, callee.Context, callee.Functions, callee.Initializer, callee.KnownTypes) { On = below };
+        return new CilMethod(callee.Assembly, callee.Handle, callee.Context, callee.Functions, callee.Initializer, callee.KnownTypes) { On = below, NullAt = callee.NullAt };
     }
 
     /// <summary>

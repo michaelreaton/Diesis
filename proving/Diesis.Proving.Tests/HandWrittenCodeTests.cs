@@ -1150,6 +1150,91 @@ public sealed class HandWrittenCodeTests
         Assert.True(new ModelRunner(models).Agrees(model, given, result, exception, out string ends), $"{name}({string.Join(", ", input)}): the model {ends}, and .NET {exception ?? result?.ToString()}");
     }
 
+    /// <summary>.NET runs a method that does not look at its object also without one, when the call does not ask for it. No compiler writes that.</summary>
+    [Fact]
+    public void A_method_that_does_not_look_at_its_object_is_not_called_on_null()
+        => Check(module =>
+        {
+            TypeBuilder lambda = module.DefineType("Lambda", TypeAttributes.Sealed);
+            lambda.SetCustomAttribute(new CustomAttributeBuilder(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute).GetConstructor([])!, []));
+            MethodBuilder next = Method(lambda, "Next", MethodAttributes.Assembly, typeof(int), [typeof(int)], OpCodes.Ldarg_1, OpCodes.Ldc_I4_1, OpCodes.Add);
+            TypeBuilder user = module.DefineType("User");
+            Method(user, "Called", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [], OpCodes.Ldnull, OpCodes.Ldc_I4_5, (OpCodes.Call, (MethodInfo)next));
+            Method(user, "Asked", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [], OpCodes.Ldnull, OpCodes.Ldc_I4_5, (OpCodes.Callvirt, (MethodInfo)next));
+            lambda.CreateType();
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            Assert.Equal(6, Run(loaded, "Called"));
+            Assert.Equal(typeof(NullReferenceException), Run(loaded, "Asked"));
+            Assert.Equal("an argument that is null", Reason(path, "User.Called"));
+            Assert.Equal("System.NullReferenceException", Assert.IsType<ThrowStep>(CompiledCodeTests.ModelsOf(path, "User.Asked").Methods.Single().Model.Root.Step).Exception);
+        });
+
+    /// <summary>What the code of an assembly shows about null is looked for in all of it. Code that nobody can read, or that names one of two fields, shows nothing, and takes no model from the rest.</summary>
+    [Fact]
+    public void Code_that_cannot_be_read_takes_no_model_from_other_classes()
+        => Check(module =>
+        {
+            TypeBuilder two = module.DefineType("Two`1");
+            two.DefineGenericParameters("T");
+            FieldBuilder number = two.DefineField("X", typeof(int), FieldAttributes.Public);
+            two.DefineField("X", typeof(string), FieldAttributes.Public);
+            TypeBuilder other = module.DefineType("Other");
+            Type closed = two.MakeGenericType(typeof(int));
+            Method(other, "OneOfTwo", MethodAttributes.Public | MethodAttributes.Static, typeof(bool), [closed], OpCodes.Ldarg_0, (OpCodes.Ldfld, TypeBuilder.GetField(closed, number)), OpCodes.Ldnull, OpCodes.Ceq);
+            Method(other, "TooFew", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [], OpCodes.Ldnull, OpCodes.Pop, OpCodes.Pop);
+            // It has a body, and nothing in it.
+            other.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, []).GetILGenerator();
+            TypeBuilder user = module.DefineType("User");
+            FieldBuilder items = user.DefineField("Items", typeof(int[]), FieldAttributes.Private);
+            ConstructorBuilder made = user.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+            Write(made.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!), OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Newarr, typeof(int)), (OpCodes.Stfld, items), OpCodes.Ret]);
+            // No constructor, whatever its name says.
+            Method(user, ".ctor", MethodAttributes.Public | MethodAttributes.Static, typeof(void), []);
+            Method(user, "Length", MethodAttributes.Public, typeof(int), [], OpCodes.Ldarg_0, (OpCodes.Ldfld, items), OpCodes.Ldlen, OpCodes.Conv_I4);
+            two.CreateType();
+            other.CreateType();
+            user.CreateType();
+        }, (path, _) =>
+        {
+            MethodModel model = CompiledCodeTests.ModelsOf(path, "User.Length").Methods.Single().Model;
+            Assert.All(model.Parameters[0].Type.Parts, static field => Assert.False(field.Type.IsOptional));
+        });
+
+    /// <summary>A method that nobody can read does the worst with what it names: it writes null to a field, and calls a method with null. And a method that a constructor calls shows the object when it gives away the place of the argument that holds it.</summary>
+    [Theory]
+    [InlineData("nothing", false)]
+    [InlineData("writes", true)]
+    [InlineData("calls", true)]
+    [InlineData("shows", true)]
+    public void A_field_may_be_null_when_code_that_cannot_be_read_names_it(string what, bool isNull)
+        => Check(module =>
+        {
+            TypeBuilder user = module.DefineType("User", TypeAttributes.Public);
+            FieldBuilder items = user.DefineField("_items", typeof(int[]), FieldAttributes.Private);
+            MethodBuilder length = Method(user, "Length", MethodAttributes.Public, typeof(int), [], OpCodes.Ldarg_0, (OpCodes.Ldfld, items), OpCodes.Ldlen, OpCodes.Conv_I4);
+            MethodBuilder look = Method(user, "Look", MethodAttributes.Private | MethodAttributes.Static, typeof(void), [user.MakeByRefType()], OpCodes.Ldarg_0, OpCodes.Ldind_Ref, (OpCodes.Call, length), OpCodes.Pop);
+            MethodBuilder set = Method(user, "Set", MethodAttributes.Private, typeof(void), [typeof(int[])], OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Stfld, items));
+            ConstructorBuilder made = user.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+            MethodBuilder show = Method(user, "Show", MethodAttributes.Private, typeof(void), [], (OpCodes.Ldarga_S, (byte)0), (OpCodes.Call, look));
+            object[] first = what == "shows" ? [OpCodes.Ldarg_0, (OpCodes.Call, show)] : [];
+            Write(made.GetILGenerator(), [OpCodes.Ldarg_0, (OpCodes.Call, typeof(object).GetConstructor([])!), .. first, OpCodes.Ldarg_0, OpCodes.Ldarg_1, (OpCodes.Newarr, typeof(int)), (OpCodes.Stfld, items), OpCodes.Ret]);
+            object[] code = what switch { "writes" => [OpCodes.Ldarg_0, OpCodes.Ldnull, (OpCodes.Stfld, items)], "calls" => [OpCodes.Ldarg_0, OpCodes.Ldnull, (OpCodes.Call, set)], _ => [] };
+            // The first instruction takes a value that is not there.
+            Method(user, "Unreadable", Shared, typeof(void), [user], [OpCodes.Pop, .. code]);
+            user.CreateType();
+        }, (path, loaded) =>
+        {
+            using CodeLibrary library = CodeLibrary.Beside(path);
+            CodeAssembly read = library.Open(path);
+            Assert.True(read.TryFindType("User", out TypeDefinitionHandle type));
+            Assert.Equal(isNull ? 2 : 0, read.NullMarkOf(read.Metadata.GetTypeDefinition(type).GetFields().Single()));
+            Exception? thrown = Record.Exception(() => Activator.CreateInstance(loaded.GetType("User")!, 3));
+            if (what == "shows") Assert.IsType<NullReferenceException>(Assert.IsType<TargetInvocationException>(thrown).InnerException);
+            else Assert.Null(thrown);
+        });
+
     /// <summary>A name of an enum has no more than 1,023 characters in C#, and as many as one likes in CIL. In code, such a value is a number, which is short.</summary>
     [Theory]
     [InlineData(20, null)]
@@ -1264,6 +1349,7 @@ public sealed class HandWrittenCodeTests
             {
                 case OpCode alone: code.Emit(alone); break;
                 case Label here: code.MarkLabel(here); break;
+                case (OpCode operation, byte number): code.Emit(operation, number); break;
                 case (OpCode operation, int number): code.Emit(operation, number); break;
                 case (OpCode operation, long number): code.Emit(operation, number); break;
                 case (OpCode operation, double number): code.Emit(operation, number); break;

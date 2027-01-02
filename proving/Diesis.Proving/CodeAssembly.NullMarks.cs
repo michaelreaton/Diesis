@@ -19,7 +19,10 @@ internal sealed partial class CodeAssembly
     private const string AllowNull = "System.Diagnostics.CodeAnalysis.AllowNullAttribute", MaybeNull = "System.Diagnostics.CodeAnalysis.MaybeNullAttribute";
 
     /// <summary>What C# says about null in a field.</summary>
-    public int NullMarkOf(FieldDefinitionHandle field)
+    public int NullMarkOf(FieldDefinitionHandle field) => SaidOfNull(field) is var said && said == 0 && Nulls.Fields.Contains(field) ? 2 : said;
+
+    /// <summary>The same without a look at what the code does.</summary>
+    public int SaidOfNull(FieldDefinitionHandle field)
     {
         FieldDefinition definition = Metadata.GetFieldDefinition(field);
         CustomAttributeHandleCollection attributes = definition.GetCustomAttributes();
@@ -28,8 +31,26 @@ internal sealed partial class CodeAssembly
         return MarkIn(attributes, "System.Runtime.CompilerServices.NullableAttribute") ?? MarkAround(definition.GetDeclaringType(), IsSeen((int)(definition.Attributes & FieldAttributes.FieldAccessMask)));
     }
 
+    /// <summary>What the code of the assembly says about null.</summary>
+    public NullsInOldCode Nulls => field ??= new NullsInOldCode(this);
+
+    /// <summary>The field of this assembly that a method gives, when it is the getter of a property that does nothing else.</summary>
+    public FieldDefinitionHandle? FieldGivenBy(MethodDefinitionHandle handle)
+    {
+        MethodDefinition method = Metadata.GetMethodDefinition(handle);
+        if (method.RelativeVirtualAddress == 0 || !Metadata.GetString(method.Name).StartsWith("get_", StringComparison.Ordinal)) return null;
+        FieldDefinitionHandle? given = null;
+        foreach (CilInstruction instruction in CilCode.Read(BodyAt(method.RelativeVirtualAddress).GetILReader(), ""))
+        {
+            if (instruction.Operation != ILOpCode.Ldfld) continue;
+            if (given is not null) return null;
+            given = CodeTypes.OwnFieldOf(this, CilStack.TokenOf(instruction));
+        }
+        return given is { } own && OnlyGives(method, own) ? own : null;
+    }
+
     /// <summary>The same for what a property gives. The mark is at the result of its getter, or null is allowed at the value of its setter.</summary>
-    public int NullMarkOf(MethodDefinitionHandle getter)
+    public int SaidOfNull(MethodDefinitionHandle getter)
     {
         MethodDefinition method = Metadata.GetMethodDefinition(getter);
         // Whoever fills the property may give back the null that it was given.
@@ -179,6 +200,9 @@ internal sealed partial class CodeAssembly
             if (Metadata.GetParameter(handle) is var parameter && parameter.SequenceNumber == number) return parameter.GetCustomAttributes();
         return null;
     }
+
+    /// <summary>What C# says about null for the parameters of a method that have no mark of their own.</summary>
+    public int SaidOfNull(MethodDefinition method) => MarkAround(method);
 
     private int MarkAround(MethodDefinition method)
         => MarkIn(method.GetCustomAttributes(), "System.Runtime.CompilerServices.NullableContextAttribute") ?? MarkAround(method.GetDeclaringType(), IsSeen((int)(method.Attributes & MethodAttributes.MemberAccessMask)));

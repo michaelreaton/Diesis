@@ -88,6 +88,42 @@ internal sealed class LoadedTypes
             Require(new CilMethod(method.Assembly, constructor, new CilContext(method.Context.OfType, [])));
     }
 
+    /// <summary>
+    /// Whether the blocks for exceptions lie as ECMA-335 has it (II.19): two of them have nothing in common, or the first one is inside of a part of the other as a whole. Only blocks that catch can belong to the same <c>try</c>.
+    /// C# writes all of them so. .NET runs some methods in which they lie in another way, such as one with a <c>try</c> in a handler that stands in the list behind the <c>try</c> of that handler. Those are refused as well.
+    /// </summary>
+    private static bool AreInOrder(ImmutableArray<ExceptionRegion> regions)
+    {
+        for (int i = 0; i < regions.Length; i++)
+        {
+            (Part watched, Part handler) = PartsOf(regions[i]);
+            if (!watched.IsApartFrom(handler)) return false;
+            foreach (ExceptionRegion later in regions.AsSpan()[(i + 1)..])
+            {
+                (Part laterWatched, Part laterHandler) = PartsOf(later);
+                if (watched == laterWatched ? Catches(regions[i]) && Catches(later) && handler.IsApartFrom(laterHandler)
+                    : (watched.IsIn(laterWatched) && handler.IsIn(laterWatched)) || (watched.IsIn(laterHandler) && handler.IsIn(laterHandler))
+                    || (watched.IsApartFrom(laterWatched) && watched.IsApartFrom(laterHandler) && handler.IsApartFrom(laterWatched) && handler.IsApartFrom(laterHandler))) continue;
+                return false;
+            }
+        }
+        return true;
+
+        static bool Catches(ExceptionRegion region) => region.Kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter;
+
+        // The condition stands before the block that it is for.
+        static (Part Watched, Part Handler) PartsOf(ExceptionRegion region) => (new Part(region.TryOffset, region.TryOffset + region.TryLength),
+            new Part(region.Kind == ExceptionRegionKind.Filter ? region.FilterOffset : region.HandlerOffset, region.HandlerOffset + region.HandlerLength));
+    }
+
+    /// <summary>A part of the code of a method.</summary>
+    private readonly record struct Part(int From, int To)
+    {
+        public bool IsIn(Part other) => From >= other.From && To <= other.To;
+
+        public bool IsApartFrom(Part other) => To <= other.From || other.To <= From;
+    }
+
     /// <summary>Refuses a method that names a type which .NET may not load. Where in the code does not matter: .NET can ask for the type when it compiles the method.</summary>
     /// <param name="method">The method.</param>
     /// <param name="body">What it has beside its code: the types that it catches.</param>
@@ -95,6 +131,7 @@ internal sealed class LoadedTypes
     /// <param name="locals">The types of its variables.</param>
     public void Require(CilMethod method, MethodBodyBlock body, IEnumerable<CilInstruction> code, IEnumerable<CilType> locals)
     {
+        if (!AreInOrder(body.ExceptionRegions)) throw new NotModeledException("a damaged try block");
         // .NET asks for these when an exception comes by, also when an earlier one takes it.
         foreach (ExceptionRegion region in body.ExceptionRegions)
             if (region.Kind == ExceptionRegionKind.Catch) Require(CilMethod.TypeAt(method.Assembly, region.CatchType, method.Context));
@@ -467,17 +504,18 @@ internal sealed class LoadedTypes
             return access != (other & MethodAttributes.MemberAccessMask) && !(home != assembly && access == MethodAttributes.Family && (other & MethodAttributes.MemberAccessMask) == MethodAttributes.FamORAssem);
         }
         return false;
+    }
 
-        static MethodAttributes? FinalizerIn(CodeAssembly home, TypeDefinition type)
+    /// <summary>The attributes of the finalizer that a class has itself. Null when it has none.</summary>
+    internal static MethodAttributes? FinalizerIn(CodeAssembly home, TypeDefinition type)
+    {
+        foreach (MethodDefinitionHandle handle in type.GetMethods())
         {
-            foreach (MethodDefinitionHandle handle in type.GetMethods())
-            {
-                MethodDefinition method = home.Metadata.GetMethodDefinition(handle);
-                if ((method.Attributes & MethodAttributes.Virtual) != 0 && home.Metadata.StringComparer.Equals(method.Name, "Finalize")
-                    && home.Declared(handle).Signature is { ParameterTypes.Length: 0, GenericParameterCount: 0 } signature && signature.ReturnType.Is(PrimitiveTypeCode.Void)) return method.Attributes;
-            }
-            return null;
+            MethodDefinition method = home.Metadata.GetMethodDefinition(handle);
+            if ((method.Attributes & MethodAttributes.Virtual) != 0 && home.Metadata.StringComparer.Equals(method.Name, "Finalize")
+                && home.Declared(handle).Signature is { ParameterTypes.Length: 0, GenericParameterCount: 0 } signature && signature.ReturnType.Is(PrimitiveTypeCode.Void)) return method.Attributes;
         }
+        return null;
     }
 
     private static bool IsOnlyForVariables(CilType type) => type.IsPlace || type.Is(PrimitiveTypeCode.TypedReference) || (DefinitionOf(type) is var (assembly, handle) && CodeTypes.IsRefStruct(assembly, handle));

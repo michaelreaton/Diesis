@@ -602,6 +602,43 @@ def Almost.Records (values : Array (BitVec 32)) : Dotnet.Outcome (Array (BitVec 
   Dotnet.loop (fun (s : BitVec 32 × Array (BitVec 32) × BitVec 32) =>
      Almost.Records.loop1 values s.1 s.2.1 s.2.2) (0#32, #[], 2147483648#32)
 
+/-- One round of loop 1 in `int Nulls.Sum(int[]? values)` -/
+def Nulls.Sum.loop1 (values : Option (Array (BitVec 32))) (x1 x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (BitVec 32)) :=
+  if values.isNone then .throws .nullReference
+  else
+    let v1 : Array (BitVec 32) := values.getD #[]
+    if x1.slt (BitVec.ofNat 32 v1.size) then
+      if x1.toNat < v1.size then .value (.next (x1 + 1#32, x2 + v1.getD x1.toNat 0#32))
+      else .throws .indexOutOfRange
+    else .value (.done x2)
+
+/-- `int Nulls.Sum(int[]? values)`, which asks in each round whether there is an array -/
+def Nulls.Sum (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+     Nulls.Sum.loop1 values s.1 s.2) (0#32, 0#32)
+
+/-- One round of loop 1 in `int Nulls.SumAgain(int[]? values)` -/
+def Nulls.SumAgain.loop1 (values : Option (Array (BitVec 32))) (x1 x2 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) (BitVec 32)) :=
+  let v1 : Array (BitVec 32) := values.getD #[]
+  if x1.slt (BitVec.ofNat 32 v1.size) then
+    if x1.toNat < v1.size then .value (.next (x1 + 1#32, x2 + v1.getD x1.toNat 0#32))
+    else .throws .indexOutOfRange
+  else .value (.done x2)
+
+/-- `int Nulls.SumAgain(int[]? values)`, which asks once, before the loop -/
+def Nulls.SumAgain (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then .throws .nullReference
+  else
+    Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+       Nulls.SumAgain.loop1 values s.1 s.2) (0#32, 0#32)
+
+/-- `int Nulls.SumOrNothing(int[]? values)`, which gives 0 where there is no array -/
+def Nulls.SumOrNothing (values : Option (Array (BitVec 32))) : Dotnet.Outcome (BitVec 32) :=
+  if values.isNone then .value 0#32
+  else
+    Dotnet.loop (fun (s : BitVec 32 × BitVec 32) =>
+       Nulls.SumAgain.loop1 values s.1 s.2) (0#32, 0#32)
+
 /-! ### None of these looks ahead -/
 
 theorem RunningTotal_of_first_part (values : Array (BitVec 32)) (n : Nat) (small : values.size < 2147483648) :
@@ -670,6 +707,10 @@ theorem Records_same_as_Records (values : Array (BitVec 32)) (small : values.siz
     Loops.Records values = Again.Records values := by round_by_round
 theorem HalvingSteps_same_as_HalvingStepsWithBits (number : BitVec 32) :
     Again.HalvingSteps number = Again.HalvingStepsWithBits number := by round_by_round
+theorem Sum_same_as_one_that_asks_before_the_loop (values : Option (Array (BitVec 32))) :
+    Nulls.Sum values = Nulls.SumAgain values := by round_by_round
+theorem Sum_same_as_one_that_asks_in_each_round (values : Option (Array (BitVec 32))) :
+    Nulls.SumAgain values = Nulls.Sum values := by round_by_round
 
 /-! ### Almost the same -/
 
@@ -688,6 +729,10 @@ example : True := by
     have : ∀ (values : Array (BitVec 32)) (small : values.size < 2147483648),
         Loops.Records values = Almost.Records values := by intros; round_by_round
   trivial
+example : True := by
+  fail_if_success
+    have : ∀ (values : Option (Array (BitVec 32))), Nulls.Sum values = Nulls.SumOrNothing values := by intros; round_by_round
+  trivial
 
 open Lean in
 /-- Fails when a proof rests on more than Lean's own three axioms. -/
@@ -695,5 +740,5 @@ elab "#only_usual_axioms " names:ident* : command => do
   for name in names do
     let axioms ← Lean.Elab.Command.liftCoreM (Lean.collectAxioms (`Compiled ++ name.getId))
     unless axioms.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice]) do throwError "{name} rests on {axioms}"
-#only_usual_axioms RunningTotal_of_first_part Windows_of_first_part MovingSum_of_first_part Differences_of_first_part SumsBefore_of_first_part Records_of_first_part MeansOfMeans_of_first_part ShareOfHighValues_of_first_part Gains_of_first_part Windows_same_as_Windows MovingSum_same_as_MovingSum Records_same_as_Records HalvingSteps_same_as_HalvingStepsWithBits
+#only_usual_axioms RunningTotal_of_first_part Windows_of_first_part MovingSum_of_first_part Differences_of_first_part SumsBefore_of_first_part Records_of_first_part MeansOfMeans_of_first_part ShareOfHighValues_of_first_part Gains_of_first_part Windows_same_as_Windows MovingSum_same_as_MovingSum Records_same_as_Records HalvingSteps_same_as_HalvingStepsWithBits Sum_same_as_one_that_asks_before_the_loop Sum_same_as_one_that_asks_in_each_round
 end Compiled

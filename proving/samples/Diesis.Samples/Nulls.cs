@@ -113,14 +113,79 @@ internal sealed class Impatient
     public int Length => _items!.Length;
 }
 
-internal static class RefusedNulls
+/// <summary>C# says that these parameters are never null, or says nothing, and here they are.</summary>
+internal static class HandedNull
 {
-    /// <summary>C# says that these parameters are never null, or says nothing, and here they are.</summary>
     public static int OfNull() => LengthOf(null!);
     public static int OfNullToo(int value) => ValueOf(value > 0 ? null! : new Stamp(1, value));
     public static int OfNullUnmarked() => OldCrate.LengthOf(null!);
+    public static int OfPerhaps(int[]? values) => LengthOf(values!);
+    public static int Asked(int value) => LengthOrNone(value > 0 ? null! : [value, 1]);
+    public static int OneOfTwo(int value) => Longer(null!, new int[value & 3]);
+    public static int TheOther(int value) => Longer(new int[value & 3], null!);
+    public static int BothOfThem(int value) => Longer(value > 0 ? null! : [value], value > 9 ? [1, 2] : null!);
+    public static int Checked(int value) => Must(value > 3 ? null! : [1, value]);
+    public static int HandedOn(int value) => OnceMore(value > 3 ? null! : [1, value]);
+    public static int OfAConstructor(int value) => new Ruler(null!, value).Size;
+    public static int OfAMethod(int value) => new Ruler([value], 1).Add(value > 0 ? null! : [1, 2, 3]);
+    public static int Written(int value) { int[] row = [value]; return Fill(row, null!) + row[0]; }
+    public static int AfterItIsAsked(int[]? values) => values is null ? LengthOrNone(values!) - 1 : LengthOf(values);
+
+    public static int ToAFactory(int value) => value > 3 ? throw HandedOver.Problem(null!) : value < -3 ? throw HandedOver.Problem([value]) : value;
+    public static int ToAGenericMethod(int value) => HandedOver.Number(value > 3 ? null! : new int[value & 3]) + HandedOver.Number("a");
+    public static int NoDictionary(int key) => HandedOver.ValueOf(null!, key);
+    public static long NoRules() => HandedOver.HalfOf(null!);
+    public static int WithTwoNames(bool first) => first ? HandedOver.ThreeOf(null!, null!, [1]) : HandedOver.ThreeOf([1], [2], null!);
+
     private static int LengthOf(int[] values) => values.Length;
+    private static int LengthOrNone(int[] values) => values is null ? -1 : values.Length;
     private static int ValueOf(Stamp stamp) => stamp.Value;
+    private static int Longer(int[] a, int[] b) => a is null ? b is null ? 0 : b.Length : b is null ? -a.Length : Math.Max(a.Length, b.Length);
+    private static int Must(int[] values) { ArgumentNullException.ThrowIfNull(values); return values[1]; }
+    private static int OnceMore(int[] values) => LengthOrNone(values) + LengthOf(values);
+    private static int Fill(int[] into, long[] from) { into[0] = from?.Length ?? 7; return from is null ? 1 : 2; }
+
+    // The class says nothing about null, and somebody asks all the same.
+    public static int Unmarked(OldCrate crate) => crate.Things == null ? 0 : crate.Things.Length;
+    public static int UnmarkedFirst(OldCrate crate) => crate.Things.Length;
+    public static int UnmarkedSwap(OldCrate crate, int value) { int before = crate.Things?.Length ?? -1; crate.Things = value > 0 ? null : new int[value & 3]; return before; }
+}
+
+/// <summary>What others hand null to.</summary>
+internal static class HandedOver
+{
+    public static int Number<T>(T one) where T : class => one is null ? -1 : 1;
+    public static int ValueOf(Dictionary<int, int> values, int key) => values is null ? -1 : values.TryGetValue(key, out int value) ? value : 0;
+    public static long HalfOf(IRules rules) => rules is null ? -1 : rules.Limit / 2;
+    public static Exception Problem(int[] values) => values is null ? new InvalidOperationException() : new FormatException();
+
+    // Null for the first two, and null for the third, are different methods, and need different names.
+    public static int ThreeOf(int[] x, int[] y, int[] x_null_at_y) => ((x?.Length ?? -1) * 100) + ((y?.Length ?? -2) * 10) + (x_null_at_y?.Length ?? -3);
+}
+
+internal sealed class Ruler(int[] row, int other)
+{
+    public int Size { get; } = (row?.Length ?? -1) + other;
+    public int Add(int[] more) => more is null ? Size : Size + more.Length;
+}
+
+/// <summary>Has null where C# says that there is none.</summary>
+internal sealed class Trusting(int[] row)
+{
+    private readonly int[] _row = row;
+    public int Length => _row.Length;
+    public bool HasOne => _row is not null;
+}
+
+internal static class RefusedNulls
+{
+    /// <summary>The object has null in a field of which C# says that it has none.</summary>
+    public static int KeptNull() => new Trusting(null!).Length;
+    public static bool KeptNullAsked(int value) => new Trusting(value > 0 ? null! : [1]).HasOne;
+
+    /// <summary>The method calls itself, with null on some way.</summary>
+    public static int CallsItselfWithNull(int n) => Depth([1, 2], n & 7);
+    private static int Depth(int[] row, int n) => n <= 0 ? row is null ? 0 : row.Length : Depth(n % 2 == 0 ? null! : row, n - 1);
 
     /// <summary>What a function is called on or with is there.</summary>
     public static int OfNoFunction(int x) => Apply(null, x);
@@ -145,7 +210,6 @@ internal static class RefusedNulls
     public static bool AskedTooEarlyToo() => new Hasty(1).Was;
     public static int UsedForNothing() { default(Unfilled).Look(); return 1; }
 
-    public static int Unmarked(OldCrate crate) => crate.Things == null ? 0 : crate.Things.Length;
     public static int UnmarkedAny(Crate<int[]> crate) => crate.Thing is null ? 0 : 1;
 
     /// <summary>The variable has an object before the loop, and after a round it may have none.</summary>

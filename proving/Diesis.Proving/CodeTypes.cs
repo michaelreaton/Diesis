@@ -560,31 +560,32 @@ internal static partial class CodeTypes
             }
             return false;
         }
+    }
 
-        static bool Derives((CodeAssembly Assembly, TypeDefinitionHandle Type) from, (CodeAssembly, TypeDefinitionHandle) wanted)
+    /// <summary>Whether a class is derived from another one.</summary>
+    public static bool Derives((CodeAssembly Assembly, TypeDefinitionHandle Type) from, (CodeAssembly, TypeDefinitionHandle) wanted)
+    {
+        while (true)
         {
-            while (true)
-            {
-                EntityHandle of = from.Assembly.Metadata.GetTypeDefinition(from.Type).BaseType;
-                if (of.IsNil) return false;
-                from = DefinitionOf(from.Assembly, of);
-                if (from == wanted) return true;
-            }
+            EntityHandle of = from.Assembly.Metadata.GetTypeDefinition(from.Type).BaseType;
+            if (of.IsNil) return false;
+            from = DefinitionOf(from.Assembly, of);
+            if (from == wanted) return true;
         }
+    }
 
-        // What stands for the type parameters is not looked at: with others it is another type, but that is rare and only asks for a condition too many.
-        static (CodeAssembly Assembly, TypeDefinitionHandle Type) DefinitionOf(CodeAssembly assembly, EntityHandle type)
+    /// <summary>What stands for the type parameters is not looked at: with others it is another type, but that is rare and only asks for a condition too many.</summary>
+    private static (CodeAssembly Assembly, TypeDefinitionHandle Type) DefinitionOf(CodeAssembly assembly, EntityHandle type)
+    {
+        if (type.Kind == HandleKind.TypeSpecification)
         {
-            if (type.Kind == HandleKind.TypeSpecification)
-            {
-                BlobReader signature = assembly.Metadata.GetBlobReader(assembly.Metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
-                // A generic type, whether it is a class or a struct, and its name.
-                if (signature.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance) throw new NotModeledException("a base class that is no class");
-                signature.ReadCompressedInteger();
-                type = signature.ReadTypeHandle();
-            }
-            return assembly.Resolve(type);
+            BlobReader signature = assembly.Metadata.GetBlobReader(assembly.Metadata.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+            // A generic type, whether it is a class or a struct, and its name.
+            if (signature.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance) throw new NotModeledException("a base class that is no class");
+            signature.ReadCompressedInteger();
+            type = signature.ReadTypeHandle();
         }
+        return assembly.Resolve(type);
     }
 
     /// <summary>

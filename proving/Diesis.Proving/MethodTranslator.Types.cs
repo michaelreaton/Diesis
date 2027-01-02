@@ -370,6 +370,12 @@ internal sealed partial class MethodTranslator
         try
         {
             CilType cilType = CodeTypes.AsInSignature(CilMethod.TypeAt(_assembly, Token(instruction), _method.Context));
+            if (cilType.IsReference || cilType.Is(PrimitiveTypeCode.String))
+            {
+                // It does nothing with a reference. C# writes it for a value whose type is a type parameter.
+                Push(state, boxed);
+                return;
+            }
             if (KnownType.TryFrom(_assembly, cilType) is { IsValueType: true } known
                 && boxed.Type.Kind is ModelTypeKind.Bits or ModelTypeKind.Bool or ModelTypeKind.Real or ModelTypeKind.Record
                 && !boxed.Type.HasReferences && !boxed.Type.CanBeNull)

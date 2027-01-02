@@ -180,6 +180,8 @@ internal static class Interfaces
 
     public static int OldDay(IOldMail mail) => mail.First.Day;
 
+    public static bool OldIsThere(IOldMail mail) => mail.First is not null;
+
     public static int NewestOfPair(IPair<Stamp> pair) => pair.First.Day + pair.Second.Day;
 
     public static long MaybeOverACall(IRules? rules) => LimitIfGiven(rules) + LimitIfGiven(null);
@@ -222,8 +224,6 @@ internal sealed class FixedLimit(long limit) : IHasLimit
 
 internal static class RefusedInterfaces
 {
-    public static bool OldIsThere(IOldMail mail) => mail.First is not null;
-
     public static bool OneOfAPairIsThere(IPair<Stamp> pair) => pair.First is not null;
 
     public static int WeightsOf(IMail mail) => mail.Weights?.Length ?? 0;

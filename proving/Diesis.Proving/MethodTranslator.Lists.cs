@@ -597,7 +597,7 @@ internal sealed partial class MethodTranslator
             Push(state, a);
         }
         Push(state, b);
-        return Call(own, false, instruction, state, ref place);
+        return Call(own, false, instruction, state, ref place, isInstead: true);
 
         ModelValue Compared() => IsString(type) ? PopText(state, instruction) : own is null || compared.Record!.IsObject == false ? Narrow(state, Pop(state, instruction), type, instruction) : Pop(state, instruction);
     }

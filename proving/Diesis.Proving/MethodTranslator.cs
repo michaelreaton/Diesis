@@ -54,6 +54,9 @@ internal sealed record MethodModel(
     /// <summary>Whether the method or a callee may make a <c>BigInteger</c> of more than 2,147,483,584 bits from bytes or by a shift.</summary>
     public bool NeedsBigIntegerLimit { get; init; }
 
+    /// <summary>Whether the method itself uses an object that is null on some way, and ends there.</summary>
+    public bool UsesNull { get; init; }
+
     /// <summary>Whether the method or a callee looks for a key in a dictionary that somebody else may have made, with a comparer of its own.</summary>
     public bool NeedsUsualKeys => AsksKeysOfOthers || AsksKeysOf.Count > 0;
 
@@ -500,7 +503,7 @@ internal sealed partial class MethodTranslator
         RequireNoPartLeaves(written);
         bool needsBigIntegerLimit = NeedsBigIntegerLimit(inputs);
         RequireUsualKeysCanBeSaid(inputs);
-        return new MethodModel(_method, [.. inputs.OfType<ModelValue>()], ModelType.TupleOf(results), _root, inputs, written, _followsFields, _givesOwn, [.. _apart], SteadyInterfaces(inputs),
+        var model = new MethodModel(_method, [.. inputs.OfType<ModelValue>()], ModelType.TupleOf(results), _root, inputs, written, _followsFields, _givesOwn, [.. _apart], SteadyInterfaces(inputs),
             _exceptionTypes.Count == 0 ? null : new Dictionary<string, (CodeAssembly, TypeDefinitionHandle)>(_exceptionTypes))
         {
             IsTrueOfOne = written.Length == 0 && IsTrueOfOne(),
@@ -510,6 +513,7 @@ internal sealed partial class MethodTranslator
             ResultThere = resultThere,
             ResultWhole = resultWhole,
             NeedsBigIntegerLimit = needsBigIntegerLimit,
+            UsesNull = _usesNull,
             AsksKeysOf = _asksKeysOf,
             AsksKeysOfOthers = _asksKeysOfOthers,
             GivesUsualKeys = _givesUsualKeys == true,
@@ -524,6 +528,7 @@ internal sealed partial class MethodTranslator
             MakesNoLonger = _makesNoLonger,
             MostOfUnknown = _root.Step is ReturnStep { Result: { } text } ? _unknown.MostOf(text) ?? Long : Long,
         };
+        return _unlessItUsesNull is { } notFirst && WithCallees(model).Any(static m => m.UsesNull) ? throw notFirst : model;
     }
 
     // ---- places ---------------------------------------------------------------------------
@@ -2836,6 +2841,8 @@ internal sealed partial class MethodTranslator
         {
             if (place is null) return false;
             RequireNoOrderWithNull(callee, instruction, state);
+            RequireNullFirst(callee.Signature.ParameterTypes.Length + 1, instruction, state, null);
+            _usesNull = true;
             return Fails(_values.True, "System.NullReferenceException", ref place);
         }
         if (CallOfTest(callee, instruction, state, ref place) is { } asked) return asked;
@@ -2900,21 +2907,26 @@ internal sealed partial class MethodTranslator
         return Call(callee, false, instruction, state, ref place);
     }
 
+    private const string ArgumentNull = "an argument that is null";
+
     /// <summary>Damaged code may call a method without all that it takes. That is asked here, before anyone looks at what is on the stack.</summary>
     private void RequireAll(int taken, CodeState state, CilInstruction instruction)
     {
         if (state.Stack.Count < taken) throw Refuse("an empty stack", instruction);
     }
 
-    /// <param name="callee">The method that is called.</param>
-    /// <param name="isNew">Whether a constructor is called for a new value or object, which is then on the stack.</param>
+    /// <summary>Takes what a call hands over from the stack. The first one is null for a new object, which is not there yet.</summary>
+    /// <param name="callee">The method that is called. For functions, known types and null, it is the one that is given these.</param>
+    /// <param name="isNew">Whether a constructor is called for a new value or object.</param>
     /// <param name="instruction">The call.</param>
     /// <param name="state">What the variables and the stack hold. It is changed.</param>
-    /// <param name="place">Where steps are written, null to write none.</param>
-    private bool Call(CilMethod callee, bool isNew, CilInstruction instruction, CodeState state, ref StepPlace? place)
+    private ModelValue?[] TakeArguments(ref CilMethod callee, bool isNew, CilInstruction instruction, CodeState state)
     {
         IReadOnlyList<CodeParameter> parameters = callee.Parameters;
+        int before = callee.IsStatic ? 0 : 1;
+        MethodSignature<CilType> signature = callee.Signature;
         var given = new ModelValue?[parameters.Count];
+        var nulls = new List<int>();
         for (int i = given.Length - 1; i >= (isNew ? 1 : 0); i--)
         {
             ModelValue argument = Pop(state, instruction);
@@ -2928,6 +2940,14 @@ internal sealed partial class MethodTranslator
                 given[i] = argument;
                 continue;
             }
+            // The method does not look at its object. Whether .NET does depends on the instruction, and no compiler hands over null here.
+            if (i < before && !parameters[i].IsThis && IsPerhapsNull(argument)) throw Refuse(ArgumentNull, instruction);
+            if (IsPerhapsNull(argument) && !parameters[i].MayBeNull && !parameters[i].IsThis && signature.ParameterTypes[i - before].IsReference && IsOptional(parameters[i] with { MayBeNull = true }))
+            {
+                nulls.Insert(0, i - before);
+                given[i] = argument;
+                continue;
+            }
             given[i] = parameters[i].IsTested ? ToTest(state, argument, parameters[i], instruction) : IsPerhapsNull(parameters[i], argument) ? argument : Taken(i, argument);
         }
         for (int i = 0; i < given.Length; i++)
@@ -2936,7 +2956,7 @@ internal sealed partial class MethodTranslator
         ModelValue Taken(int number, ModelValue argument)
         {
             if (parameters[number].IsThis && argument.Type.CanBeNull) FollowValue(argument, instruction);
-            else if (parameters[number].IsPlace) PlaceOf(argument != _null ? argument : throw Refuse("an argument that is null", instruction), instruction);
+            else if (parameters[number].IsPlace) PlaceOf(argument != _null ? argument : throw Refuse(ArgumentNull, instruction), instruction);
             return parameters[number].IsPlace ? argument : Narrow(state, argument, parameters[number].Type, instruction);
         }
 
@@ -2950,11 +2970,33 @@ internal sealed partial class MethodTranslator
             callee = WithKnownTypes(callee, given);
             parameters = callee.Parameters;
         }
+        if (nulls.Count > 0)
+        {
+            callee = new CilMethod(callee.Assembly, callee.Handle, callee.Context, callee.Functions, callee.Initializer, callee.KnownTypes) { On = callee.On, NullAt = [.. callee.NullAt.Union(nulls).Order()] };
+        }
+        return given;
+    }
+
+    /// <param name="callee">The method that is called.</param>
+    /// <param name="isNew">Whether a constructor is called for a new value or object, which is then on the stack.</param>
+    /// <param name="instruction">The call.</param>
+    /// <param name="state">What the variables and the stack hold. It is changed.</param>
+    /// <param name="place">Where steps are written, null to write none.</param>
+    /// <param name="isInstead">Whether the method stands for the one that .NET runs, and is another one.</param>
+    private bool Call(CilMethod callee, bool isNew, CilInstruction instruction, CodeState state, ref StepPlace? place, bool isInstead = false)
+    {
+        CilMethod? reached = isInstead ? null : callee;
+        if (place is not null) RequireNullFirst(callee.Signature.ParameterTypes.Length + (callee.IsStatic || isNew ? 0 : 1), instruction, state, reached);
+        bool?[] before = place is null ? [] : [.. state.Stack.Select(v => IsNull(v, state))];
+        ModelValue?[] given = TakeArguments(ref callee, isNew, instruction, state);
+        IReadOnlyList<CodeParameter> parameters = callee.Parameters;
         bool isAccessor = callee.Name.StartsWith("get_", StringComparison.Ordinal) || callee.Name.StartsWith("set_", StringComparison.Ordinal);
         if (place is null && !isAccessor) return false;
         if (IsItself(callee, instruction))
         {
             if (place is null) return false;
+            // Whether it finds a null itself is known when all of it has been followed.
+            _unlessItUsesNull ??= NullNotFirst(instruction, before, state, true, reached);
             CallItself(given, instruction, state, ref place);
             return true;
         }
@@ -2972,7 +3014,7 @@ internal sealed partial class MethodTranslator
         RequireNotGivenAwayUnfinished(callee, model, given, state, instruction);
         _callIsHarmless = !HasEffect(model, isNew);
         foreach (PlacesApart asked in model.Apart) RequireApart(callee, asked, given, state, instruction);
-        _restsOnInterfaces |= model.SteadyInterfaces.Count > 0;
+        _restsOnInterfaces |= RestsOnInterfaces(model, given);
         AskKeysOf(model, given);
         bool isObject = isNew && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType);
         if (isObject)
@@ -3034,6 +3076,7 @@ internal sealed partial class MethodTranslator
         if (result is null)
         {
             if (place is null) return false;
+            if (WithCallees(model).Any(static m => m.UsesNull)) RequireNullFirst(instruction, before, state, true, reached);
             if (_handled.Count > 0) RequireNothingCaught(ThrownBy(model), instruction);
             result = _values.Variable(model.Result, null);
             isNewVariable = true;
@@ -3416,7 +3459,7 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether a call of the method can be what runs the static constructor of its type. In a type without the mark for "any time before the first field" it can, except on an object of a class: it has run before that was made.</summary>
-    private static bool MayRunStaticConstructor(CilMethod method)
+    internal static bool MayRunStaticConstructor(CilMethod method)
     {
         if (!method.IsStatic && !method.IsConstructor && !CodeTypes.IsStruct(method.Assembly, method.DeclaringType)) return false;
         TypeDefinition type = method.Assembly.Metadata.GetTypeDefinition(method.DeclaringType);

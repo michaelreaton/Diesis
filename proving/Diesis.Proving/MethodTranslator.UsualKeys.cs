@@ -40,8 +40,9 @@ internal sealed partial class MethodTranslator
     private void AskKeysOf(ModelValue? dictionary)
     {
         _asksForKeys = true;
-        if (HasUsualKeys(dictionary)) return;
-        if (dictionary?.Place is { Path.IsEmpty: true } place && GivenThrough(place) is { } number) _asksKeysOf.Add(number);
+        // Where there is no dictionary, nobody compares its keys.
+        if (HasUsualKeys(dictionary) || dictionary == _null) return;
+        if (dictionary?.Place is { } place && GivenThrough(place) is { } number && (place.Path.IsEmpty || place.Path.AsSpan().SequenceEqual(PathToContent(number).AsSpan()))) _asksKeysOf.Add(number);
         else _asksKeysOfOthers = true;
     }
 

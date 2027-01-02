@@ -103,7 +103,6 @@ public class InterfacesTests
     }
 
     [Theory]
-    [InlineData("OldIsThere", "a test of an object")]
     [InlineData("OneOfAPairIsThere", "a test of an object")]
     [InlineData("WeightsOf", "the property Weights (an array or object that can change)")]
     [InlineData("Writes", "a call that may be of another method")]

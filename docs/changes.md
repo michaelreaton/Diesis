@@ -77,6 +77,22 @@ The newest come first. Lines about speed are explained in [performance](performa
   Four forms of CIL that the C# compiler does not write are still open, such as an object of an `abstract` class: .NET throws another exception there than the model says.
 - **A message of .NET with one of your values in it** ([310](https://github.com/michaelreaton/Diesis/issues/310)). `ArgumentOutOfRangeException.ThrowIfGreaterThan(a, b)` and its relatives write both values into the message before they throw. For a type of your own that is its `ToString`, which can
   throw something else or change something, and the model did not say so. Such a call is refused now, and so is one with a `DateTime`, which the calendar of the culture may not have. With numbers, `bool`, `char`, enums and texts it has a model as before.
+- **An object that is null, and something else that fails.** `shelf.Books.Count += values[i]` can fail in two ways at once: `Books` is null, and `i` is outside. C# reads the left side first, and so the model said that
+  `NullReferenceException` comes. But on x64, .NET may throw the exception of the right side first (reported as [dotnet/runtime#140140](https://github.com/dotnet/runtime/issues/140140)). So it is, too, when the read and
+  the write are two statements, `int count = shelf.Books.Count; shelf.Books.Count = count + values[i];`, and then the same method can throw another exception once it is optimized. .NET 10 also does it with
+  `shelf.Books.Position.X = values[i]` and with a `ref` to a field ([dotnet/runtime#125124](https://github.com/dotnet/runtime/issues/125124) and [125343](https://github.com/dotnet/runtime/issues/125343), repaired in
+  .NET 11). Such a method is refused now when the object may be null, on every machine and version, and also when its methods, properties or lambdas do the same. Two things can fail without looking like it, and there 2.3.0
+  has a wrong model, too, when the code knows that the object is null. The first use of a class runs its static constructor. With `static class Prices { public static readonly int First = 9 / Zero(); }`, the line
+  `if (shelf.Books == null) shelf.Books!.Count += Prices.First;` throws a `TypeInitializationException`, and the model said `NullReferenceException`. And `HasFlag` throws for a value of another enum: with two fields of the type `Enum`,
+  `if (shelf.Books == null) shelf.Books!.Position.IsOpen = days.First.HasFlag(days.Second);` throws an `ArgumentException` on .NET 10, and the model said `NullReferenceException`. Both are refused now. [The guide](../proving/docs/compiled-code.md) says how to write such a method so that it has a model, and names four forms that are refused although it is certain which exception comes.
+  Where no object can be null, nothing changes.
+- **Null in code without `#nullable`: a theorem about such code can need one more case.** Code with `#nullable` switched off does not say what may be null. Up to 2.3.0 a model took every field of it for never null, and the guide
+  said so. So the model of `int Count() => _prices.Length;` gave a number, where .NET throws a `NullReferenceException` for an object that was made with `new Cart(null)`. Now a field of such code may be null, unless the code of its
+  assembly gives a reason that it never is: nobody else can write to it, and every constructor and method writes something that is there, as in `_prices = prices ?? throw new ArgumentNullException();`. What is not certain is no reason,
+  such as a field that is filled by `Fill(out _prices)`, or after the object was handed to a method. A parameter of such code may be null when the code asks about it: `a == null ? -1 : a.Length` had the model `a.size`, and has both answers now. A property of an interface may be null, too. In a model the field or parameter is an `Option` then, with `none`
+  for null. The test `CodeProofs` names the methods that you have to state again, and [the guide](../proving/docs/compiled-code.md#a-field-that-may-be-null) shows how a theorem says that a field is there. In code with `#nullable`
+  switched on, its own fields and parameters stay as they are. It changes where it uses an object of a class without these marks, and the private fields of the classes of .NET have none. So a model can have an `Option` there, too.
+  And the refusal above is for all code. In 99 libraries, 15,582 methods had a model that stand in a class with such marks: 18 lose it, 9 of them by that refusal, and 3,112 have another text.
 
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
@@ -108,6 +124,7 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
 - An `out` struct that is filled field by field, as the code for vectors and matrices does it: `result.X = left.X + right.X; result.Y = …`. Where `result` could
   be the variable `left`, the theorem states that it is another one. 1,214 methods in 99 public libraries got a model by this. A struct in a local variable
   can be filled like that also in a method with `SkipLocalsInit`.
+- Null in code without `#nullable`, see above. And a call that hands over null, as in `Print(order, null)`, is about a model of the method with a case for it, also where C# says that the parameter is never null.
 
 **The classes of the kernel are no longer public.** The package `Diesis.Kernel` brings `Diesis.Core.dll` and `Diesis.Load.dll` with it, which [are no interface](what-it-checks.md#known-gaps). A C# program that
 used their classes itself could make the kernel call a false statement a theorem: by adding a constant without a check, by taking back terms that a constant still named, with a number that is no term, or by

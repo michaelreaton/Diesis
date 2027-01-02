@@ -131,7 +131,9 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether a call hands over null, or something of which nobody has asked yet, for a parameter that has a <c>?</c>.</summary>
-    private bool IsPerhapsNull(CodeParameter parameter, ModelValue argument) => (argument == _null || argument.Type.IsOptional) && parameter.MayBeNull;
+    private bool IsPerhapsNull(CodeParameter parameter, ModelValue argument) => IsPerhapsNull(argument) && parameter.MayBeNull;
+
+    private bool IsPerhapsNull(ModelValue argument) => argument == _null || argument.Type.IsOptional;
 
     /// <summary>The same, for a parameter that is known.</summary>
     private ModelValue HandedOver(ModelValue value, CodeParameter parameter, ModelType type, List<ModelType> handed, CilInstruction instruction)
@@ -143,7 +145,7 @@ internal sealed partial class MethodTranslator
         if (value.Type == type) return value;
         if (type.IsOptional && value == _null) return _values.None(type);
         ModelType content = type.IsOptional ? type.Element! : type;
-        if (value.Type != content) value = AsBase(value, content, instruction, handed) ?? throw Refuse(value == _null ? "an argument that is null" : "a value of another type than its place", instruction);
+        if (value.Type != content) value = AsBase(value, content, instruction, handed) ?? throw Refuse(value == _null ? ArgumentNull : "a value of another type than its place", instruction);
         return type.IsOptional ? _values.Some(value) : value;
     }
 
@@ -186,8 +188,55 @@ internal sealed partial class MethodTranslator
         // An instruction for the fields of an object may name a static field, too. .NET does not look at the object then.
         if (instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Stfld && CodeTypes.FieldOf(_assembly, Token(instruction)) is var (home, field)
             && (home.Metadata.GetFieldDefinition(field).Attributes & FieldAttributes.Static) != 0) throw Refuse("a static field that is used as one of an object", instruction);
+        if (place is not null && instruction.Operation is ILOpCode.Ldfld or ILOpCode.Ldflda)
+        {
+            RequireNullFirst(1, instruction, state, null);
+            _usesNull = true;
+        }
         return Fails(_values.True, "System.NullReferenceException", ref place);
     }
+
+    /// <summary>Refuses a use of null when something behind it can fail, too, and it is not certain which of the two exceptions comes. See <see cref="NullBesideOthers"/>.</summary>
+    /// <param name="takes">How many values the instruction takes from the stack.</param>
+    /// <param name="instruction">The one that uses null or hands it over.</param>
+    /// <param name="state">What is on the stack before it.</param>
+    /// <param name="callee">The method that runs, when it is a call and that is known.</param>
+    private void RequireNullFirst(int takes, CilInstruction instruction, CodeState state, CilMethod? callee)
+    {
+        bool?[] stack = [.. state.Stack.Select(v => IsNull(v, state))];
+        if (stack.TakeLast(takes).Any(static v => v is not null)) RequireNullFirst(instruction, stack, state, false, callee);
+    }
+
+    /// <param name="instruction">The use of null, or the call of a method that finds it.</param>
+    /// <param name="stack">Whether each value on the stack before it is null. See <see cref="IsNull"/>.</param>
+    /// <param name="state">What the variables hold.</param>
+    /// <param name="isFromWithin">Whether the method that is called finds the null itself.</param>
+    /// <param name="callee">The method that runs, when it is a call and that is known.</param>
+    private void RequireNullFirst(CilInstruction instruction, bool?[] stack, CodeState state, bool isFromWithin, CilMethod? callee)
+    {
+        if (NullNotFirst(instruction, stack, state, isFromWithin, callee) is { } refusal) throw refusal;
+    }
+
+    /// <summary>What <see cref="RequireNullFirst(CilInstruction, bool?[], CodeState, bool, CilMethod?)"/> throws. Null when it is certain which exception comes.</summary>
+    private NotModeledException? NullNotFirst(CilInstruction instruction, bool?[] stack, CodeState state, bool isFromWithin, CilMethod? callee)
+    {
+        bool?[] variables = [.. state.Arguments.Concat(state.Locals).Select(v => IsNull(v, state))];
+        string key = $"{instruction.Offset} {isFromWithin} {callee?.Display} {string.Concat(stack.Concat(variables).Select(static v => v switch { true => 'n', false => 'p', null => '-' }))}";
+        if (!_nullIsFirst.TryGetValue(key, out bool isFirst)) _nullIsFirst.Add(key, isFirst = NullBesideOthers.IsCertain(_method, _blocks.Code, _localTypes, instruction.Offset, stack, variables, isFromWithin, callee));
+        return isFirst ? null : Refuse("an object that is null where something else can fail, too", instruction);
+    }
+
+    /// <summary>Whether a value is null (true), may be null (false), or is something else (null).</summary>
+    private bool? IsNull(ModelValue? value, CodeState state)
+        => value is null ? null : value == _null ? true : value.Type.IsOptional || (value.Place is { } at && state.Variable(at.Variable) is { } whole && _values.At(whole, at.Path.AsSpan()).Type.IsOptional) ? false : null;
+
+    private readonly Dictionary<string, bool> _nullIsFirst = [];
+
+    /// <summary>Why there is no model, should the method use an object that is null: it calls itself where another exception could come first.</summary>
+    private NotModeledException? _unlessItUsesNull;
+
+    /// <summary>Whether the method uses an object that is null, and ends there.</summary>
+    private bool _usesNull;
 
     /// <summary>Whether null stands on the stack below so many other values.</summary>
     private bool IsNullAt(int above, CodeState state) => state.Stack.Count > above && state.Stack[^(above + 1)] == _null;

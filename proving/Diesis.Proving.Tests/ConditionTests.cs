@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using Xunit;
 
 namespace Diesis.Proving.Tests;
@@ -176,6 +180,81 @@ public sealed class ConditionTests
             }, runs: construct is null);
         }
     }
+
+    /// <summary>
+    /// A block for an exception is inside of another one as a whole, and the inner one stands first in the list. Only blocks that catch can belong to the same <c>try</c>. .NET runs nothing of a method in which that is not so,
+    /// also when nothing in it fails.
+    /// </summary>
+    [Theory]
+    [InlineData("as C# writes them", null)]
+    [InlineData("a finally and a catch for the same block", "a damaged try block")]
+    [InlineData("the outer one first", "a damaged try block")]
+    [InlineData("one that begins in the middle of the other", "a damaged try block")]
+    [InlineData("one that watches itself", "a damaged try block")]
+    public void Blocks_for_exceptions_that_do_not_lie_in_one_another_are_refused(string way, string? construct)
+        => KeptDelegateTests.Check(construct, "Use", static module =>
+        {
+            TypeBuilder user = KeptDelegateTests.Class(module, "User", false);
+            ILGenerator code = user.DefineMethod("Use", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [typeof(int)]).GetILGenerator();
+            LocalBuilder result = code.DeclareLocal(typeof(int));
+            code.BeginExceptionBlock();
+            Give(1);
+            code.BeginExceptionBlock();
+            Give(2);
+            Give(3);
+            code.BeginCatchBlock(typeof(DivideByZeroException));
+            code.Emit(OpCodes.Pop);
+            Give(4);
+            code.EndExceptionBlock();
+            code.BeginFinallyBlock();
+            Give(5);
+            code.EndExceptionBlock();
+            code.Emit(OpCodes.Ldloc, result);
+            code.Emit(OpCodes.Ret);
+            return [user];
+
+            void Give(int number)
+            {
+                code.Emit(OpCodes.Ldc_I4, number);
+                code.Emit(OpCodes.Stloc, result);
+            }
+        }, runs: construct is null, save: (assembly, path) =>
+        {
+            assembly.Save(path);
+            byte[] file = File.ReadAllBytes(path);
+            using var reader = new PEReader(new MemoryStream(file, writable: false));
+            MetadataReader metadata = reader.GetMetadataReader();
+            int address = metadata.GetMethodDefinition(metadata.MethodDefinitions.Single(m => metadata.StringComparer.Equals(metadata.GetMethodDefinition(m).Name, "Use"))).RelativeVirtualAddress;
+            MethodBodyBlock body = reader.GetMethodBody(address);
+            SectionHeader section = reader.PEHeaders.SectionHeaders[reader.PEHeaders.GetContainingSectionIndex(address)];
+            // Behind the code, at the next multiple of four, the list has 12 bytes for each block: what it is (2), then where the block and its handler begin (2) and how long they are (1), and the type (4).
+            int list = section.PointerToRawData + ((address + 12 + body.GetILReader().Length + 3) & ~3) - section.VirtualAddress;
+            Assert.Equal((0x01, 4 + (2 * 12)), (file[list], file[list + 1]));
+            Assert.Equal([ExceptionRegionKind.Catch, ExceptionRegionKind.Finally], body.ExceptionRegions.Select(static r => r.Kind));
+            Span<byte> inner = file.AsSpan(list + 4, 12), outer = file.AsSpan(list + 16, 12);
+            switch (way)
+            {
+                case "a finally and a catch for the same block":
+                    inner[2..5].CopyTo(outer[2..]);
+                    break;
+                case "the outer one first":
+                    byte[] first = inner.ToArray();
+                    outer.CopyTo(inner);
+                    first.CopyTo(outer);
+                    break;
+                case "one that begins in the middle of the other":
+                    // Behind the number 2, which is 5 bytes for the number and 1 for the variable.
+                    outer[4] -= (byte)(inner[2] + 6);
+                    outer[2] = (byte)(inner[2] + 6);
+                    break;
+                case "one that watches itself":
+                    outer[4] += outer[7];
+                    break;
+                default:
+                    break;
+            }
+            File.WriteAllBytes(path, file);
+        });
 
     /// <summary>The first piece of the block that catches has nothing in it that looks at the exception.</summary>
     [Fact]
