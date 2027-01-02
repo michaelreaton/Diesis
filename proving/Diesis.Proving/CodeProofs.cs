@@ -401,7 +401,7 @@ public sealed class CodeProofs
         }
         catch (Exception problem) when (problem is CodeNotReadException or NotModeledException)
         {
-            return found.IsRun ? null : $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message} {ByRunning}";
+            return $"{NoReplacement(claim)}What the test calls cannot be seen: {problem.Message}{(found.IsRun ? "" : " " + ByRunning)}";
         }
         // Whatever the code leaves open, the run decides, and it says so when the test calls nothing.
         if (found.IsRun) return Left(claim, [.. uses.Where(static u => !u.IsUnread && !u.IsPerhaps)], statement.Named, found, code);

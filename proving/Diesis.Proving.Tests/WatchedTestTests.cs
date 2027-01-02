@@ -107,6 +107,18 @@ public class WatchedTestTests
     [InlineData("Diesis.Samples.Shelf", "get_Test", false)]
     public void A_question_to_the_framework_about_the_run_is_noticed(string type, string name, bool isAbout) => Assert.Equal(isAbout, WatchedTest.IsAboutTheRun(type, name));
 
+    /// <summary>Its code was written at run time and is in no file. So nobody can read it, and no other process can run it.</summary>
+    [Fact]
+    public void An_old_test_that_is_in_no_file_is_not_replaced()
+    {
+        var old = new DynamicMethod("old", typeof(void), [typeof(string)], typeof(WatchedTestTests).Module, skipVisibility: true);
+        old.GetILGenerator().Emit(OpCodes.Ret);
+        (string states, string print) = Agreed("Claims.sign_is_one_of_three");
+        var claim = new CodeClaim { Theorem = "Claims.sign_is_one_of_three", States = states, Fingerprint = print, About = [Method("Sign")], Otherwise = old.CreateDelegate<Action<string>>() };
+        Assert.Equal(ClaimStatus.DoesNotReplace, CodeProofsTests.Proofs.Check(claim).Status);
+        Assert.Equal(ClaimStatus.DoesNotReplace, CodeProofsTests.Proofs.CheckByRunning(claim).Status);
+    }
+
     private static string Refused(string oldTest) => Assert.Throws<CodeProofException>(() => Run(oldTest)).Message;
 
     [Fact]
