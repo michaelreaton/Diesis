@@ -110,7 +110,7 @@ What nobody can see there is refused. The message names it, and often says what 
 | asks `AppContext.GetData` or the `TestContext` of a framework for what may be there only beside other tests | give it the value |
 
 The test also has to pass there. If it fails or its process ends early, `CheckByRunning` throws an exception with the reason. When it has ended, Diesis lets its finalizers run and looks at what .NET says: what goes on, and what has begun
-since. What ends by itself is seen like the rest of the test. Three things it does not see. One is what the test would do only after another test has changed something in your project or in .NET, since here it runs alone. One is a program that runs already: through a file, a shared
+since. What ends by itself is seen like the rest of the test. Three things it does not see. One is what the test would do only after another test, since here it runs alone: the message names the `static` fields of your tests in which that one can have left an object, and not what it can have changed in your project, in .NET, or in a number or a text. One is a program that runs already: through a file, a shared
 memory or a named lock, a test can make it do something. And one is what the test asks about the code itself: a resource or the version of an assembly, the names of the members of a type that its code uses, or a `const`
 or a member of an `enum`, which C# has copied into the test as a number.
 
