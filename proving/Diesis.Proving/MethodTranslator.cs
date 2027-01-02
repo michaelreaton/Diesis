@@ -741,6 +741,20 @@ internal sealed partial class MethodTranslator
         // A method that is called asks for two things apart, and knows less about them: a caller with a byte[] and a char[] has two.
         _apart.RemoveWhere(p => Find(p.First, p.FirstPath) is { } one && Find(p.Second, p.SecondPath) is { } other && (AreTwoAlways(one, other) || !MayMeet(one, other)));
 
+        // What a struct shares with nothing, its fields share with nothing. So a condition about the struct says it of them as well, but not of what they refer to.
+        // One after the other, since two can say the same of each other, and one of them has to stay.
+        foreach (PlacesApart one in _apart.ToArray())
+            if (_apart.Any(other => !other.Equals(one) && IsSaidBy(one, other))) _apart.Remove(one);
+
+        bool IsSaidBy(PlacesApart one, PlacesApart other)
+            => (IsPartOf(one.First, one.FirstPath, other.First, other.FirstPath) && IsPartOf(one.Second, one.SecondPath, other.Second, other.SecondPath))
+                || (IsPartOf(one.First, one.FirstPath, other.Second, other.SecondPath) && IsPartOf(one.Second, one.SecondPath, other.First, other.FirstPath));
+
+        // Whether the one is the other, or a field that stands in it itself. Every reference is in the list.
+        bool IsPartOf(int parameter, ImmutableArray<int> path, int whole, ImmutableArray<int> around)
+            => parameter == whole && path.AsSpan().StartsWith(around.AsSpan())
+                && (path.Length == around.Length || (Find(whole, around) is not null && !Enumerable.Range(around.Length + 1, path.Length - around.Length).Any(n => Find(parameter, path[..n]) is not null)));
+
         // There is no index in these paths, so no element of an array is meant.
         Reached? Find(int parameter, ImmutableArray<int> path) => all.Find(r => !r.IsElement && r.Parameter == parameter && r.Path.AsSpan().SequenceEqual(path.AsSpan()));
 

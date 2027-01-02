@@ -315,6 +315,43 @@ public sealed class ConditionsOfCallsTests
         CilMethod Method(string name) => Assert.Single(CodeModels.Find(assembly, "Samples." + name));
     });
 
+    /// <summary>A method that writes into fields of a struct asks for each of them. One condition about the struct says it of all, but not of an object that is in a field.</summary>
+    [Fact]
+    public void A_condition_about_a_struct_is_one_about_its_fields_as_well() => Run("""
+        public struct Two
+        {
+            public int A, B;
+
+            public Two(byte[] bytes) => Read(bytes, out A, out B);
+
+            public void Fill(byte[] bytes) => Read(bytes, out A, out B);
+
+            private static void Read(byte[] bytes, out int a, out int b) { a = bytes[0]; b = bytes[1]; }
+        }
+
+        public struct Three
+        {
+            public int A;
+            public Box Item;
+
+            public int Peek(ref int other) => Samples.Exchange(ref A, ref other) + Samples.Exchange(ref Item.It, ref other);
+        }
+
+        public sealed class Box { public int It; }
+
+        public static class Samples
+        {
+            public static int Exchange(ref int a, ref int b) { int old = a; a = 9; int seen = b; a = old; return seen; }
+        }
+        """, static (_, assembly) =>
+    {
+        Assert.Equal("self and bytes", Needs("Two.new"));
+        Assert.Equal("self and bytes", Needs("Two.Fill"));
+        Assert.Equal("self and other; self.Item and other", Needs("Three.Peek"));
+
+        string Needs(string name) => ConditionsOfCallsTests.Needs(CodeModels.ModelOf(Assert.Single(CodeModels.Find(assembly, name))));
+    });
+
     /// <summary>
     /// Methods of a few pieces: they copy a list, make a holder, hand on a field or replace one, and ask <c>Peek</c> about two boxes. They run with two boxes, which are behind the parameters in all ways. Whenever a method sees in one box what was
     /// written to the other, its model has to know that the two can be one: one of its conditions does not hold then.
