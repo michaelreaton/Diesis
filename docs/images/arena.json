@@ -1,16 +1,21 @@
 {
- "results": "2027-01-01",
- "run": "https://github.com/leanprover/lean-kernel-arena/actions/runs/53063831643",
- "checkers": 44,
+ "results": "2027-01-02",
+ "run": "https://github.com/leanprover/lean-kernel-arena/actions/runs/53223709733",
+ "checkers": 45,
  "lean": "4.38.0-rc1",
- "version": "2.1.0",
+ "version": "2.3.0",
  "workers": 8,
  "place": 5,
  "verdicts": {
   "accept": 268,
-  "reject": 235,
+  "reject": 236,
   "either accepted": 5,
   "either rejected": 7
+ },
+ "declined": {
+  "accept": 0,
+  "reject": 1,
+  "either": 0
  },
  "mathlib": {
   "checked": 812809,
@@ -18,28 +23,28 @@
  },
  "workloads": {
   "Init.Prelude": {
-   "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103",
-   "date": "2026-12-28",
-   "instructions": 118231822,
-   "wall": 0.11420512199401855,
-   "cpu": 0.075350369,
-   "memory": 79192064
+   "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/53167043392/job/164645439625",
+   "date": "2027-01-01",
+   "instructions": 114888891,
+   "wall": 0.1142573356628418,
+   "cpu": 0.076725997,
+   "memory": 75288576
   },
   "Init": {
-   "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103",
-   "date": "2026-12-28",
-   "instructions": 5790354770,
-   "wall": 0.9672915935516357,
-   "cpu": 4.179918721,
-   "memory": 2218328064
+   "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/53167043392/job/164645439625",
+   "date": "2027-01-01",
+   "instructions": 5456892650,
+   "wall": 0.9175422191619873,
+   "cpu": 4.0555223400000004,
+   "memory": 2041139200
   },
   "Mathlib": {
-   "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103",
-   "date": "2026-12-28",
-   "instructions": 83246225281,
-   "wall": 13.320810079574585,
-   "cpu": 59.27748947,
-   "memory": 9572024320
+   "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/53167043392/job/164645439625",
+   "date": "2027-01-01",
+   "instructions": 77849479830,
+   "wall": 13.58268690109253,
+   "cpu": 58.892248946,
+   "memory": 8438730752
   }
  },
  "table": [
@@ -104,7 +109,7 @@
    "memory": 11449462784
   },
   {
-   "place": 35,
+   "place": 36,
    "name": "official",
    "wrong": 0,
    "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/50504251074/job/155834633679",
@@ -124,12 +129,12 @@
  ],
  "faster count": 10,
  "before": {
-  "version": "2.0.0",
-  "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52032793062/job/160883575477",
-  "date": "2026-12-27",
-  "instructions": 86425817299,
-  "wall": 13.53355598449707,
-  "cpu": 59.679616356,
-  "memory": 10261782528
+  "version": "2.1.0",
+  "job": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52256461029/job/161600468103",
+  "date": "2026-12-28",
+  "instructions": 83246225281,
+  "wall": 13.320810079574585,
+  "cpu": 59.27748947,
+  "memory": 9572024320
  }
 }

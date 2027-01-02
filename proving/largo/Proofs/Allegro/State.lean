@@ -194,10 +194,8 @@ def pushed {α β : Type} (a : Array α) (d x : α) (c : W) (make : Array α →
     let v2 : W := v1 * 2#32
     if v2.slt 0#32 then .throws .overflow
     else if c.slt 0#32 then .throws .argumentOutOfRange
-    else
-      let v3 : Array α := Array.replicate v2.toNat d
-      if v1.ult c || (BitVec.ofNat 32 v3.size).ult c then .throws .argument
-      else next (Dotnet.copy a (0#32).toNat v3 (0#32).toNat c.toNat)
+    else if v1.ult c || v2.ult c then .throws .argument
+    else next (Dotnet.copy a (0#32).toNat (Array.replicate v2.toNat d) (0#32).toNat c.toNat)
   else next a
 
 theorem push_is {α β : Type} (a : Array α) (d x : α) (c : W) (make : Array α → β) (hc : c.toNat ≤ a.size) (hs : a.size < 2 ^ 31) (p : β → Prop)
