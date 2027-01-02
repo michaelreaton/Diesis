@@ -199,7 +199,11 @@ it is given, such a struct and what is given with `in` count as a value, since n
 **What a method changes before it throws** is not in its model, and the caller can see it. So two methods have no claim when one of them may have changed something at the exception and the other one has not. When both change the same
 things, the sentence says that it does not speak of what is in them after an exception.
 
-`--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. It is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
+**A call in the sentence or in an example is C# only where C# takes this very method for it.** When another method has the same name, the arguments come with their types, as in `Shop.IsFree((long)0)`. Where that is not enough, or nobody here knows
+whether it is, the sentence says it in words: `the method Shop.IsFree(int) with 0`.
+
+`--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. An input has its name in C#, or the one that the theorem gives it. When a name can mean
+two inputs, the command says so, and `@x` is the one that is `x` in C#. The limit is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
 test meant, only a person can say.
 
 Without help it proves claims about:
