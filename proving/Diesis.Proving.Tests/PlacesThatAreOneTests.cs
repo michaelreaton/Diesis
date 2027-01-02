@@ -1,0 +1,419 @@
+// Copyright 2026 The Diesis contributors, https://github.com/michaelreaton/Diesis
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using Xunit;
+
+namespace Diesis.Proving.Tests;
+
+/// <summary>
+/// A method that is given two things can be given one place twice. Every kind of thing is paired with every other one here: the one is written, the other one is read, and .NET says whether the method reads what was written. Then its model needs
+/// the condition that the two are different places.
+/// </summary>
+public sealed class PlacesThatAreOneTests
+{
+    /// <summary>What stands at a place.</summary>
+    /// <param name="Name">The type in C#, which is also the name of its field in <c>Both</c>.</param>
+    /// <param name="One">What is there before the call.</param>
+    /// <param name="Nine">What is written.</param>
+    /// <param name="Read">How the number of it is asked for. That is 1 before, and 9 afterwards.</param>
+    private sealed record Content(string Name, string One, string Nine, string Read);
+
+    private static readonly Content Seat = new("Seat", "new Seat { Name = \"a\", Row = 1 }", "new Seat { Name = \"a\", Row = 9 }", "{0}.Row"), Coupon = new("Coupon", "new Coupon { Text = \"a\", Worth = 1 }", "new Coupon { Text = \"a\", Worth = 9 }", "{0}.Worth"),
+        Int = new("int", "1", "9", "{0}"), Uint = new("uint", "1u", "9u", "(int){0}"), Text = new("string", "\"1\"", "\"123456789\"", "{0}.Length");
+
+    /// <summary>What the two things are of. Two types can be at one place in a struct with <c>LayoutKind.Explicit</c>, and the bytes of numbers can be shown as other numbers.</summary>
+    private static readonly (Content Written, Content Read)[] Contents = [(Seat, Seat), (Seat, Coupon), (Int, Int), (Int, Uint), (Text, Text)];
+
+    /// <summary>A place, and what has to be there for it. The name in the brackets is that of a kind which is this place and no other one.</summary>
+    /// <param name="Name">What it is.</param>
+    /// <param name="Made">The variables of the caller.</param>
+    /// <param name="There">The place.</param>
+    private sealed record Place(string Name, Func<Content, string> Made, Func<Content, string> There);
+
+    private static readonly Place[] Places =
+    [
+        new("a struct with two fields at one place", static c => $"var home = new Home(); home.Both.{Field(c)} = {c.One};", static c => $"home.Both.{Field(c)}"),
+        new("an array", static c => $"var array = new {c.Name}[] {{ {c.One} }};", static _ => "array[0]"),
+        new("a list", static c => $"var list = new List<{c.Name}> {{ {c.One} }};", static _ => "CollectionsMarshal.AsSpan(list)[0]"),
+        new("a dictionary", static c => $"var map = new Dictionary<int, {c.Name}> {{ [1] = {c.One} }};", static _ => "CollectionsMarshal.GetValueRefOrNullRef(map, 1)"),
+        new("an object of a class", static c => $"var has = new Has{Field(c)} {{ It = {c.One} }};", static _ => "has.It"),
+        new("a value in an object", static c => $"object box = {c.One};", static c => $"Unsafe.Unbox<{c.Name}>(box)"),
+    ];
+
+    /// <summary>The name of the field in <c>Both</c>, and the end of the name of a class with one.</summary>
+    private static string Field(Content content) => char.ToUpperInvariant(content.Name[0]) + content.Name[1..];
+
+    /// <summary>A kind of thing that a method can be given. In each text, <c>{0}</c> is the type of the content and <c>{1}</c> the name of the parameter.</summary>
+    /// <param name="Name">What a model calls it: see <see cref="KindOf"/>.</param>
+    /// <param name="Type">How it is declared.</param>
+    /// <param name="Write">How it is written, without the value. Null when nobody writes there.</param>
+    /// <param name="Read">How it is read. Null when nobody reads there.</param>
+    /// <param name="IsItself">Whether it is a place of its own, and not one that shows another place.</param>
+    /// <param name="Given">What the caller gives for a place. Null when this kind cannot be over it.</param>
+    private sealed record Kind(string Name, string Type, string? Write, string? Read, bool IsItself, Func<Place, string, Content, string?> Given)
+    {
+        /// <summary>One that can be over every place.</summary>
+        public static Kind Anywhere(string name, string type, string? write, string? read, string given) => new(name, type, write, read, false, (_, there, c) => string.Format(null, given, c.Name, there, Field(c)));
+
+        /// <summary>One that is a place of its own.</summary>
+        public static Kind Itself(string name, string type, string? write, string? read, params (string Place, string Given)[] places)
+            => new(name, type, write, read, true, (place, _, _) => places.FirstOrDefault(p => p.Place == place.Name).Given);
+    }
+
+    private static readonly Kind[] Kinds =
+    [
+        Kind.Anywhere("ref", "ref {0} {1}", "{1} = ", "{1}", "ref {1}"),
+        // The method gives it a value before anything else.
+        Kind.Anywhere("out", "out {0} {1}", "{1} = ", "{1}", "out {1}"),
+        Kind.Anywhere("in", "in {0} {1}", null, "{1}", "in {1}"),
+        Kind.Anywhere("Span`1", "Span<{0}> {1}", "{1}[0] = ", "{1}[0]", "new Span<{0}>(ref {1})"),
+        Kind.Anywhere("ReadOnlySpan`1", "ReadOnlySpan<{0}> {1}", null, "{1}[0]", "new ReadOnlySpan<{0}>(ref {1})"),
+        Kind.Anywhere("Memory`1", "Memory<{0}> {1}", "{1}.Span[0] = ", "{1}.Span[0]", "new Over<{0}>(() => new Span<{0}>(ref {1})).Memory"),
+        Kind.Anywhere("ReadOnlyMemory`1", "ReadOnlyMemory<{0}> {1}", null, "{1}.Span[0]", "new Over<{0}>(() => new Span<{0}>(ref {1})).Memory"),
+        // A class with a memory in it is the same once more: what the memory is over is no part of the object.
+        Kind.Anywhere("class with a memory", "Pocket{2} {1}", "{1}.All.Span[0] = ", "{1}.All.Span[0]", "new Pocket{2} {{ All = new Over<{0}>(() => new Span<{0}>(ref {1})).Memory }}"),
+        Kind.Itself("array", "{0}[] {1}", "{1}[0] = ", "{1}[0]", ("an array", "array")),
+        Kind.Itself("List`1", "List<{0}> {1}", "{1}[0] = ", "{1}[0]", ("a list", "list")),
+        Kind.Itself("IReadOnlyList`1", "IReadOnlyList<{0}> {1}", null, "{1}[0]", ("a list", "list"), ("an array", "array")),
+        Kind.Itself("IReadOnlyCollection`1", "IReadOnlyCollection<{0}> {1}", null, "First(each, {1})", ("a list", "list"), ("an array", "array")),
+        Kind.Itself("IEnumerable`1", "IEnumerable<{0}> {1}", null, "First(each, {1})", ("a list", "list"), ("an array", "array")),
+        Kind.Itself("Dictionary`2", "Dictionary<int, {0}> {1}", "{1}[1] = ", "{1}[1]", ("a dictionary", "map")),
+        // No method that reads one has a model.
+        Kind.Itself("IDictionary`2", "IDictionary<int, {0}> {1}", "{1}[1] = ", null, ("a dictionary", "map")),
+        Kind.Itself("class", "Has{2} {1}", "{1}.It = ", "{1}.It", ("an object of a class", "has")),
+        Kind.Itself("object", "object {1}", null, "({1} is {0} value ? value : default)", ("a value in an object", "box")),
+    ];
+
+    /// <summary>The method of a struct, which is given the place of the struct. A caller calls it on that.</summary>
+    private const string This = "this of a struct";
+
+    private sealed record Pair(string Name, string Code, string Calls, string[] Callers, string Type, string Kinds);
+
+    /// <summary>
+    /// Where a model asks for more than .NET needs. The object that is asked whether it is a <c>Coupon</c> has no <c>Seat</c> in it, but the two types have a text and a number each, and no more than that is looked at. And a
+    /// <c>List&lt;int&gt;</c> is no <c>IReadOnlyList&lt;uint&gt;</c>, but for a list beside one of these interfaces the numbers in the two are not compared.
+    /// </summary>
+    private static readonly string[] AskedForMore =
+    [
+        .. new[] { "ref", "out", "Span`1", "Memory`1", "class with a memory", This }.Select(static k => $"{k} of Seat, object of Coupon"),
+        .. new[] { "IReadOnlyList`1", "IReadOnlyCollection`1", "IEnumerable`1" }.Select(static k => $"List`1 of int, {k} of uint"),
+    ];
+
+    /// <summary>A method for two kinds, and a caller for each place that both can be over.</summary>
+    /// <param name="number">What makes the names different.</param>
+    /// <param name="written">What is written. Null for the struct that the method is called on.</param>
+    /// <param name="read">What is read. Null for the struct that the method is called on.</param>
+    /// <param name="contents">What stands there.</param>
+    private static Pair PairOf(int number, Kind? written, Kind? read, (Content Written, Content Read) contents)
+    {
+        (Content a, Content b) = contents;
+        string name = $"M{number}", way = read?.Read is { } text ? Filled(text, b, "b") : "this";
+        string write = written is null ? "this = " : Filled(written.Write!, a, "a"), ends = string.Format(null, b.Read, way.StartsWith("First(", StringComparison.Ordinal) ? "each" : way);
+        ends = way.StartsWith("First(", StringComparison.Ordinal) ? $"foreach ({b.Name} each in b) return {ends}; return -1;" : $"return {ends};";
+        string[] takes = [.. new[] { written is null ? null : Filled(written.Type, a, "a"), read is null ? null : Filled(read.Type, b, "b") }.OfType<string>()];
+        if (read?.Name == "out") write = $"b = {b.One}; {write}";
+        bool isStatic = written is not null && read is not null;
+        string code = $"    public {(isStatic ? "static " : "")}int {name}({string.Join(", ", takes)}) {{ {write}{a.Nine}; {ends} }}\n";
+        var calls = new StringBuilder();
+        List<string> callers = [];
+        foreach (Place place in Places)
+        {
+            // Only the first place has two types that are no numbers. Everywhere else, the bytes of the one number are shown as those of the other one.
+            bool isFirst = place == Places[0];
+            // A text is an object already.
+            if ((a != b && !isFirst && a != Int) || (a == Text && place.Name == "a value in an object")) continue;
+            foreach (Content owner in isFirst || a == b ? [a] : new[] { a, b })
+            {
+                string? first = Given(written, a), second = Given(read, b);
+                if (first is null || second is null) continue;
+                string caller = $"{name}Is{callers.Count}";
+                string call = isStatic ? $"Methods.{name}({first}, {second})" : written is null ? $"{first}.{name}({second})" : $"{second}.{name}({first})";
+                calls.Append($"    public static int {caller}() {{ {place.Made(owner)} return {call}; }}\n");
+                callers.Add(caller);
+
+                string? Given(Kind? kind, Content content)
+                {
+                    bool isShown = !isFirst && content != owner;
+                    string there = isShown ? $"Unsafe.As<{owner.Name}, {content.Name}>(ref {place.There(owner)})" : place.There(content);
+                    // Whether an array of the one type is one of the other type as well is for .NET to say.
+                    return kind is null ? there : kind.Given(place, there, content) is not { } given ? null : isShown && kind.IsItself ? $"({Filled(kind.Type, content, "").Trim()})(object){given}" : given;
+                }
+            }
+        }
+        return new Pair(name, code, calls.ToString(), [.. callers], isStatic ? "Methods" : written is null ? a.Name : b.Name, $"{written?.Name ?? This} of {a.Name}, {read?.Name ?? This} of {b.Name}");
+
+        static string Filled(string text, Content content, string parameter) => string.Format(null, text, content.Name, parameter, Field(content));
+    }
+
+    private const string Types = """
+        using System;
+        using System.Buffers;
+        using System.Collections.Generic;
+        using System.Runtime.CompilerServices;
+        using System.Runtime.InteropServices;
+
+        [StructLayout(LayoutKind.Explicit)]
+        public struct Both
+        {
+            [FieldOffset(0)] public Seat Seat;
+            [FieldOffset(0)] public Coupon Coupon;
+            [FieldOffset(16)] public int Int;
+            [FieldOffset(16)] public uint Uint;
+            [FieldOffset(24)] public string String;
+        }
+
+        public sealed class Home { public Both Both; }
+        public sealed class HasSeat { public Seat It; }
+        public sealed class HasCoupon { public Coupon It; }
+        public sealed class HasInt { public int It; }
+        public sealed class HasUint { public uint It; }
+        public sealed class HasString { public string It; }
+        public sealed class PocketSeat { public Memory<Seat> All; }
+        public sealed class PocketCoupon { public Memory<Coupon> All; }
+        public sealed class PocketInt { public Memory<int> All; }
+        public sealed class PocketUint { public Memory<uint> All; }
+        public sealed class PocketString { public Memory<string> All; }
+
+        public delegate Span<T> Shows<T>();
+
+        public sealed class Over<T>(Shows<T> shows) : MemoryManager<T>
+        {
+            public override Span<T> GetSpan() => shows();
+            public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+            public override void Unpin() { }
+            protected override void Dispose(bool disposing) { }
+        }
+
+
+        """;
+
+    [Fact]
+    public void Two_things_of_any_kind_that_can_be_one_place_need_a_condition()
+    {
+        List<Pair> pairs = [];
+        foreach ((Content, Content) contents in Contents)
+        {
+            foreach (Kind? written in Kinds.Where(static k => k.Write is not null).Append(null))
+            {
+                foreach (Kind? read in Kinds.Where(static k => k.Read is not null).Append(null))
+                {
+                    // Nothing is called on two structs, and a number or a text has no method of ours. A text in an object is the text itself.
+                    if (written is null && read is null || ((written is null || read is null) && contents.Item1 != Seat) || (read?.Name == "object" && contents.Item1 == Text)) continue;
+                    pairs.Add(PairOf(pairs.Count, written, read, contents));
+                }
+            }
+        }
+        string code = Types + "public struct Seat\n{\n    public string Name; public int Row;\n" + Of("Seat") + "}\n\npublic struct Coupon\n{\n    public string Text; public int Worth;\n" + Of("Coupon") + "}\n\npublic static class Methods\n{\n" + Of("Methods")
+            + "}\n\npublic static class Calls\n{\n" + string.Concat(pairs.Select(static p => p.Calls)) + "}\n";
+        string folder = Directory.CreateTempSubdirectory("places").FullName;
+        try
+        {
+            string path = WrittenCSharp.Compile(code, folder, "Places");
+            Assembly running = Assembly.Load(File.ReadAllBytes(path));
+            using var library = CodeLibrary.Beside(path);
+            CodeAssembly assembly = library.Open(path);
+            Dictionary<string, CilMethod> methods = assembly.Metadata.TypeDefinitions.SelectMany(t => CilMethod.OfType(assembly, t)).Where(static m => m.Name.StartsWith('M') && !m.Name.Contains("Is", StringComparison.Ordinal)).ToDictionary(static m => m.Name);
+            List<string> wrong = [], more = [], refused = [];
+            int conditions = 0;
+            foreach (Pair pair in pairs)
+            {
+                bool isSeen = pair.Callers.Any(c => ReadsNine(running.GetType("Calls")!.GetMethod(c)!));
+                bool hasCondition;
+                try
+                {
+                    hasCondition = CodeModels.ModelOf(methods[pair.Name]).Apart.Count > 0;
+                }
+                catch (NotModeledException problem)
+                {
+                    refused.Add($"{problem.Construct}: {pair.Code}");
+                    continue;
+                }
+                if (hasCondition) conditions++;
+                if (isSeen && !hasCondition) wrong.Add(pair.Code);
+                if (!isSeen && hasCondition) more.Add(pair.Kinds);
+            }
+            Assert.True(wrong.Count == 0, $"{wrong.Count} of {pairs.Count} have a model without a condition:\n{string.Concat(wrong.Take(40))}");
+            Assert.True(refused.Count == 0, $"{refused.Count} refused:\n{string.Join("", refused.Take(60))}");
+            Assert.Equal(AskedForMore, more);
+            Assert.Equal((842, 600), (pairs.Count, conditions));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        static bool ReadsNine(MethodInfo caller)
+        {
+            try
+            {
+                return Equals(9, caller.Invoke(null, null));
+            }
+            catch (TargetInvocationException problem) when (problem.InnerException is InvalidCastException)
+            {
+                return false;
+            }
+        }
+
+        string Of(string type) => string.Concat(pairs.Where(p => p.Type == type).Select(static p => p.Code));
+    }
+
+    /// <summary>What kind of thing a parameter is, by the name that it has above. Null for a value, which is no place.</summary>
+    private static string? KindOf(CodeParameter parameter)
+        => parameter.IsThis && parameter.Way != ParameterWay.Value ? This
+            : parameter.Way != ParameterWay.Value ? parameter.Way.ToString().ToLowerInvariant()
+            : parameter.IsTested && !parameter.Type.IsReference ? "object"
+            : !parameter.IsPlace ? null
+            : parameter.Type.Kind == CilTypeKind.Array ? "array"
+            : parameter.Type is { Kind: CilTypeKind.Generic, Element.Text: { } text } && text.StartsWith("System.", StringComparison.Ordinal) ? text[(text.LastIndexOf('.') + 1)..]
+            : "class";
+
+    /// <summary>A kind of parameter that is new here has to be paired with all others above.</summary>
+    [Fact]
+    public void Every_kind_of_thing_that_a_sample_is_given_is_paired_with_all_others()
+    {
+        string path = CompiledCodeSupport.Samples(true);
+        using var library = CodeLibrary.Beside(path);
+        CodeAssembly samples = library.Open(path);
+        HashSet<string> known = [.. Kinds.Select(static k => k.Name), This], met = [];
+        foreach (CilMethod method in samples.Metadata.TypeDefinitions.Where(t => !samples.IsMadeByCompiler(t)).SelectMany(t => CilMethod.OfType(samples, t)).Where(static m => m.Address != 0))
+        {
+            if (method.Parameters.All(p => KindOf(p) is not { } seen || met.Contains(seen))) continue;
+            MethodModel model;
+            try
+            {
+                model = CodeModels.ModelOf(method);
+            }
+            catch (NotModeledException)
+            {
+                continue;
+            }
+            foreach (CodeParameter parameter in model.Method.Parameters)
+                if (KindOf(parameter) is { } kind && met.Add(kind)) Assert.True(known.Contains(kind), $"{method.Display} is given a {kind} ({parameter.Type.Text})");
+        }
+        Assert.Equal(known.Except(["class with a memory"]).Order(), met.Order());
+    }
+
+    /// <summary>A model is silent about a field that it has no type for, and a memory can be over that, too.</summary>
+    [Fact]
+    public void A_memory_can_be_over_what_a_model_leaves_out()
+    {
+        string folder = Directory.CreateTempSubdirectory("places").FullName;
+        try
+        {
+            string path = WrittenCSharp.Compile(Types + """
+                public struct Seat { public string Name; public int Row; }
+                public struct Coupon { public string Text; public int Worth; }
+                [StructLayout(LayoutKind.Explicit)] public struct Color { [FieldOffset(0)] public int All; [FieldOffset(0)] public byte Red; }
+                public struct Paint { public Color Color; public string Name; }
+                public sealed class Lobby { public Paint Paint; }
+
+                public static class Methods
+                {
+                    public static int AMemoryAndWhatIsLeftOut(Memory<int> a, ref Paint b) { b = default; return a.Span[0]; }
+                    public static int InAnArray(Memory<int> a, Paint[] b) { b[0] = default; return a.Span[0]; }
+                    public static int InAnObject(Memory<int> a, Lobby b) { b.Paint = default; return a.Span[0]; }
+                    public static int AMemoryAndWhatIsLeftOutIs() { var p = new Lobby(); p.Paint.Color.All = 1; return AMemoryAndWhatIsLeftOut(new Over<int>(() => new Span<int>(ref p.Paint.Color.All)).Memory, ref p.Paint); }
+                    public static int InAnArrayIs() { var p = new Paint[1]; p[0].Color.All = 1; return InAnArray(new Over<int>(() => new Span<int>(ref p[0].Color.All)).Memory, p); }
+                    public static int InAnObjectIs() { var p = new Lobby(); p.Paint.Color.All = 1; return InAnObject(new Over<int>(() => new Span<int>(ref p.Paint.Color.All)).Memory, p); }
+                }
+                """, folder, "Places");
+            Type running = Assembly.Load(File.ReadAllBytes(path)).GetType("Methods")!;
+            using var library = CodeLibrary.Beside(path);
+            CodeAssembly assembly = library.Open(path);
+            foreach (string name in (string[])["AMemoryAndWhatIsLeftOut", "InAnArray", "InAnObject"])
+            {
+                // With two places it would be 1.
+                Assert.Equal(0, running.GetMethod(name + "Is")!.Invoke(null, null));
+                Assert.Equal((name, "a and b"), (name, string.Join("; ", CodeModels.ModelOf(Assert.Single(CodeModels.Find(assembly, "Methods." + name))).DifferentPlaces().Select(static p => $"{p.First} and {p.Second}"))));
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>A type that gets a model one day, and of which nobody has said then what it can be over, can be over everything. No type is like that today, so the question is asked directly here, with a set for which somebody has made the model of an array.</summary>
+    [Fact]
+    public void A_thing_that_nobody_has_said_anything_about_can_be_one_place_with_all_others()
+    {
+        string folder = Directory.CreateTempSubdirectory("places").FullName;
+        try
+        {
+            string path = WrittenCSharp.Compile("using System; using System.Collections.Generic; public sealed class Things { public HashSet<int> New; public long[] Row; public List<long> List; public Dictionary<long, long> Table; public Memory<long> Memory; public long Number; }",
+                folder, "Things");
+            using var library = CodeLibrary.Beside(path);
+            CodeAssembly assembly = library.Open(path);
+            Dictionary<string, CilType> codes = assembly.Metadata.FieldDefinitions.Select(assembly.Metadata.GetFieldDefinition).ToDictionary(f => assembly.Metadata.GetString(f.Name), f => f.DecodeSignature(assembly.Types, CilContext.None));
+            var unknown = MethodTranslator.GroundOf(isWithin: false, isInABox: false, ModelType.ArrayOf(ModelType.Bits32), codes["New"]);
+            Assert.Equal(MethodTranslator.Ground.Unknown, unknown.Ground);
+            foreach ((string name, bool isWithin, bool isInABox, MethodTranslator.Ground ground) in new[]
+            {
+                ("Row", false, false, MethodTranslator.Ground.Itself), ("List", false, false, MethodTranslator.Ground.Itself), ("Table", false, false, MethodTranslator.Ground.Itself),
+                ("Memory", false, false, MethodTranslator.Ground.Anywhere), ("Number", true, false, MethodTranslator.Ground.Anywhere), ("Number", true, true, MethodTranslator.Ground.InABox),
+            })
+            {
+                var other = MethodTranslator.GroundOf(isWithin, isInABox, CodeTypes.Of(codes[name]), codes[name]);
+                Assert.Equal((name, ground), (name, other.Ground));
+                Assert.True(MethodTranslator.MayMeet(library.LoadedTypes, unknown, other) && MethodTranslator.MayMeet(library.LoadedTypes, other, unknown), name);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>A memory that is taken out of an array or a list can be over the same as another one, also where neither shows anything of the type that the other shows.</summary>
+    [Fact]
+    public void A_memory_out_of_an_array_can_be_over_a_place_of_another_type()
+    {
+        string folder = Directory.CreateTempSubdirectory("places").FullName;
+        try
+        {
+            string path = WrittenCSharp.Compile(Types + """
+                public struct Seat { public string Name; public int Row; }
+                public struct Coupon { public string Text; public int Worth; }
+
+                public static class Methods
+                {
+                    public static int Clear(Memory<Seat> a, Memory<Coupon> b) { a.Span[0] = default; return b.Span[0].Worth; }
+                    public static int OutOfAnArray(Memory<Seat>[] a, Memory<Coupon> b) => Clear(a[0], b);
+                    public static int OutOfAList(List<Memory<Seat>> a, Memory<Coupon> b) => Clear(a[0], b);
+                    public static int TheOtherOne(Memory<Seat> a, Memory<Coupon>[] b) => Clear(a, b[0]);
+                }
+
+                public static class Calls
+                {
+                    private static Memory<Seat> SeatOf(Home home) => new Over<Seat>(() => new Span<Seat>(ref home.Both.Seat)).Memory;
+                    private static Memory<Coupon> CouponOf(Home home) => new Over<Coupon>(() => new Span<Coupon>(ref home.Both.Coupon)).Memory;
+
+                    public static int Clear() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.Clear(SeatOf(home), CouponOf(home)); }
+                    public static int OutOfAnArray() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.OutOfAnArray([SeatOf(home)], CouponOf(home)); }
+                    public static int OutOfAList() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.OutOfAList([SeatOf(home)], CouponOf(home)); }
+                    public static int TheOtherOne() { var home = new Home(); home.Both.Coupon.Worth = 1; return Methods.TheOtherOne(SeatOf(home), [CouponOf(home)]); }
+                }
+                """, folder, "Places");
+            Type running = Assembly.Load(File.ReadAllBytes(path)).GetType("Calls")!;
+            using var library = CodeLibrary.Beside(path);
+            CodeAssembly assembly = library.Open(path);
+            // With two places each would be 1.
+            foreach (string name in (string[])["Clear", "OutOfAnArray", "OutOfAList", "TheOtherOne"]) Assert.Equal((name, 0), (name, running.GetMethod(name)!.Invoke(null, null)));
+            Assert.Equal((0, 1), Assert.Single(ModelOf("Clear").Apart) is var apart ? (apart.First, apart.Second) : default);
+            foreach (string name in (string[])["OutOfAnArray", "OutOfAList", "TheOtherOne"])
+                Assert.Equal((name, MethodTranslator.OnePlace), (name, Assert.Throws<NotModeledException>(() => ModelOf(name)).Construct));
+
+            MethodModel ModelOf(string name) => CodeModels.ModelOf(Assert.Single(CodeModels.Find(assembly, "Methods." + name)));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+}

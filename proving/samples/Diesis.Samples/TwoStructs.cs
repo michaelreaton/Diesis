@@ -142,7 +142,6 @@ internal static class PlacesOfTwoTypesThatAreApart
     public static int TextsAndAStruct(string[] a, ref Seat b) { b.Name = "longer"; return a[0].Length; }
     public static int AnObjectAndAStruct(Keeps<string> a, ref Seat b) { b.Name = "longer"; return a.It.Length; }
     public static int NumbersAndAStruct(int[] a, ref Seat b) { b.Row = 9; return a[0]; }
-    public static int AMemoryAndWhatIsLeftOut(Memory<int> a, ref Paint b) { b = default; return a.Span[0]; }
 }
 
 /// <summary>A type for each way in which objects and numbers can stand in a variable. Any two of them are laid over each other, as far as .NET lets them.</summary>
