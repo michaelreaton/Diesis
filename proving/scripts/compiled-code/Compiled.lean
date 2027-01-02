@@ -536,25 +536,39 @@ def Compiled.Diesis.Samples.Either.Of_of_any_T.inMemory (m : Dotnet.Memory) (_T 
 /-- `bool Diesis.Samples.OfAnyType.AreEqual(T a, T b)` in a memory, for any class `T` -/
 def Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory (m : Dotnet.Memory) (T : String) (a b : BitVec 64) : Dotnet.Outcome (Dotnet.End (BitVec 8)) :=
   let v1 : Bool := decide (T = "string")
-  if v1 then
-    .value (.value (if m.sameText a b then 1#8
-                    else 0#8) m)
-  else
-    let v2 : Bool := Dotnet.Memory.isBelow T ("System.IEquatable<" ++ T ++ ">")
-    let v3 : Bool := decide (a = 0#64)
-    let v4 : Bool := decide (b = 0#64)
-    let v5 : Dotnet.End (BitVec 8) := .value 0#8 m
-    let v6 : Dotnet.End (BitVec 8) :=
-      .value (if v4 then 1#8
-              else 0#8) m
-    if v1 || (!v2) then
-      if v1 || v2 then m.unknown (BitVec 8) "virtual bool System.Collections.Generic.EqualityComparer<!T>.Equals(!T, !T)" (T, Dotnet.onceSet ("System.Collections.Generic.EqualityComparer<" ++ T ++ ">") (0#64 /- Default -/), a, b)
-      else if v3 then .value v6
-      else if v4 then .value v5
-      else m.unknown (BitVec 8) "virtual bool object.Equals(object)" (a, b)
+  let v2 : Bool := Dotnet.Memory.isBelow T ("System.IEquatable<" ++ T ++ ">")
+  let v3 : Bool := decide (a = 0#64)
+  let v4 : Bool := decide (b = 0#64)
+  let v5 : Dotnet.End (BitVec 8) := .value 0#8 m
+  let v6 : Dotnet.End (BitVec 8) :=
+    .value (if v4 then 1#8
+            else 0#8) m
+  if v1 || (!v2) then
+    if v1 || v2 then
+      .value (.value (if m.sameText a b then 1#8
+                      else 0#8) m)
     else if v3 then .value v6
     else if v4 then .value v5
-    else m.unknown (BitVec 8) "virtual bool System.IEquatable<!T>.Equals(!T)" (T, a, b)
+    else if m.isOf a "string" then
+      if a = b then .value (.value 1#8 m)
+      else
+        let v7 : BitVec 64 :=
+          if v4 || (!(m.isOf b "string")) then 0#64
+          else b
+        if v7 = 0#64 then .value v5
+        else
+          let v8 : BitVec 32 := m.length a
+          if v8 = m.length v7 then
+            let v9 : BitVec 64 := (v8 * 2#32).setWidth 64
+            if decide (v9 = 0#64) || (m.holds a 0#64 0#64 v9 && m.holds v7 0#64 0#64 v9) then
+              .value (.value (if m.sameBytes a 0#64 0#64 v7 0#64 0#64 v9 then 1#8
+                              else 0#8) m)
+            else .value .lost
+          else .value v5
+    else m.unknown (BitVec 8) "virtual bool object.Equals(object)" (a, b)
+  else if v3 then .value v6
+  else if v4 then .value v5
+  else m.unknown (BitVec 8) "virtual bool System.IEquatable<!T>.Equals(!T)" (T, a, b)
 
 /-- `bool Diesis.Samples.OfAnyType.AreEqual(T a, T b)` in a memory, for any class `T` for calls in which no other thread writes to what the method reads, or reads what it writes, a thread that the method starts begins when the method has ended, and one that it waits for ends -/
 def Compiled.Diesis.Samples.OfAnyType.AreEqual_of_any_T.inMemory.when (m : Dotnet.Memory) (T : String) (a b : BitVec 64) (_alone : Dotnet.OneThread) : Dotnet.Outcome (Dotnet.End (BitVec 8)) :=

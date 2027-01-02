@@ -260,6 +260,7 @@ Dotnet.Memory.fitting
 Dotnet.Memory.forget
 Dotnet.Memory.forgetCells
 Dotnet.Memory.forgetKept
+Dotnet.Memory.forgetSome
 Dotnet.Memory.freeBlock
 Dotnet.Memory.freeHandle
 Dotnet.Memory.giveText
