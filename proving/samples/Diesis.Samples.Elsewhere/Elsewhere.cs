@@ -158,6 +158,10 @@ public static class Hands
     public static void ChangeNext(ref string first) => System.Runtime.CompilerServices.Unsafe.Add(ref first, 1) = "after";
 
     public static void Raise(ref int at) => at++;
+
+    public static void RaiseNext(ref int at) => System.Runtime.CompilerServices.Unsafe.Add(ref at, 1)++;
+
+    public static void Swap(ref int a, ref int b) => (a, b) = (b, a);
 }
 
 public interface IHost

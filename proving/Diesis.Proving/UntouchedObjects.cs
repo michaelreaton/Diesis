@@ -344,9 +344,10 @@ internal sealed class UntouchedObjects
         {
             foreach ((ModelValue one, int first, int count) in PlacesOf(call))
             {
-                if (!own.ContainsKey(one)) continue;
+                if (!own.TryGetValue(one, out Own? its)) continue;
                 if (!shown.TryGetValue(one, out List<(int First, int Count)>? cells)) shown.Add(one, cells = []);
-                cells.Add((first, count));
+                // Only of the object with the variables it is known how many cells it has.
+                cells.Add(its.Cells is null ? (first, count) : WholeVariable(first, count));
             }
             gifts.RemoveWhere(g => shown.TryGetValue(g, out List<(int First, int Count)>? cells) && cells.Count == named[g]);
             seen.UnionWith(shown.Keys);
@@ -381,7 +382,7 @@ internal sealed class UntouchedObjects
         for (int i = 0; i < types.Length; i++)
         {
             if (types[i].IsPlace && !types[i].Text.EndsWith('*') && types[i].Element is { } element && call.Arguments[at + 1] is { Operation: ModelOperation.CellNumber or ModelOperation.Literal } cell)
-                yield return WholeVariable(call.Arguments[at], (int)cell.Literal, _layouts.Of(element).Cells.Length);
+                yield return (call.Arguments[at], (int)cell.Literal, _layouts.Of(element).Cells.Length);
             at += layouts[i].Leaves.Length;
         }
 
@@ -393,12 +394,11 @@ internal sealed class UntouchedObjects
     }
 
     /// <summary>A place among the variables of the method with all of the variable that it is in. From one part of a struct, code can go on to the next, and that is what an array in a struct is made for.</summary>
-    private (ModelValue Object, int First, int Count) WholeVariable(ModelValue on, int first, int count)
+    private (int First, int Count) WholeVariable(int first, int count)
     {
-        if (on.Operation != ModelOperation.Calculate || NameOf(on) != "Dotnet.Memory.top") return (on, first, count);
         foreach ((int begin, int all) in _model.VariablesOfFrame)
-            if (begin <= first && first < begin + all) return (on, begin, all);
-        return (on, first, count);
+            if (begin <= first && first < begin + all) return (begin, all);
+        return (first, count);
     }
 
     /// <summary>The cells of an object that are not among some of them.</summary>

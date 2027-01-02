@@ -30,7 +30,24 @@ internal sealed partial class RealMemory
     public bool HasGivenUnknown { get; private set; }
 
     /// <summary>Variables of a method to which a call has a reference. They are an array while it runs.</summary>
-    private sealed record Shown(ulong Object, int Cell, int Cells, int Offset, Array Array);
+    /// <param name="Object">The object with the variables.</param>
+    /// <param name="Array">The array.</param>
+    /// <param name="Type">The type of its elements.</param>
+    /// <param name="Layout">How one of them stands in cells.</param>
+    private sealed record Shown(ulong Object, Array Array, Type Type, MemoryLayout Layout)
+    {
+        /// <summary>Where the elements stand in the object: those that the call is given, and as many of those behind them as code can reach from there.</summary>
+        public List<(int Cell, int Offset)> Elements { get; init; } = [];
+
+        /// <summary>How many of them the call is given.</summary>
+        public int Given { get; set; }
+
+        /// <summary>Whether an element stands partly where one of another type does.</summary>
+        public bool Meets((int Cell, int Offset) own, (int Cell, int Offset) other, MemoryLayout layout)
+            => own.Cell < other.Cell + CellsOf(layout) && other.Cell < own.Cell + CellsOf(Layout) && (!Layout.IsBytes || !layout.IsBytes || (own.Offset < other.Offset + layout.Size && other.Offset < own.Offset + Layout.Size));
+    }
+
+    private static int CellsOf(MemoryLayout layout) => layout.IsBytes ? 1 : layout.Cells.Length;
 
     public RunEnd Unknown(MemoryCallStep call, RunMemory memory, object[] given, IReadOnlyList<ulong>? written)
     {
@@ -112,9 +129,13 @@ internal sealed partial class RealMemory
             RunObject holder = contents.TryGetValue(one.Object, out RunObject? changed) ? changed : new RunObject("variables", 0, [.. memory.Find(one.Object)!.Cells.Select(static c => c is byte[] bytes ? bytes.Clone() : c)]);
             contents[one.Object] = holder;
             object?[] cells = [.. Read(one.Array).Cells.Select(c => c is RealReference to ? NumberOf(to.Object) : c)];
-            for (int i = 0; i < cells.Length; i++)
-                if (cells[i] is byte[] bytes && holder.Cells[one.Cell + i] is byte[] there) bytes.CopyTo(there, one.Offset);
-                else holder.Cells[one.Cell + i] = cells[i];
+            for (int i = 0; i < one.Elements.Count; i++)
+            {
+                (int cell, int offset) = one.Elements[i];
+                if (one.Layout.IsBytes && cells[0] is byte[] bytes && holder.Cells[cell] is byte[] there) bytes.AsSpan(i * one.Layout.Size, one.Layout.Size).CopyTo(there.AsSpan(offset));
+                else if (one.Layout.IsBytes) holder.Cells[cell] = cells[0];
+                else cells.AsSpan(i * one.Layout.Cells.Length, one.Layout.Cells.Length).CopyTo(holder.Cells.AsSpan(cell));
+            }
         }
         RunMemory left = memory.AfterUnknown(contents);
         if (thrown is not null) return new RunEnd((UInt128)NumberOf(thrown), true, left);
@@ -391,13 +412,34 @@ internal sealed partial class RealMemory
         if (_objects.TryGetValue(number, out object? one)) return new RealSpot(one, DistanceOf(number, cell, offset, type) ?? throw new NotSupportedException("a reference to a static field"), count);
         if (memory.Find(number) is not { Type: "variables" } holder) throw new NotSupportedException("a reference to what is no object of .NET");
         MemoryLayout layout = LayoutOf(type);
-        int cells = layout.IsBytes ? 1 : count * layout.Cells.Length;
-        // Each is an array of its own, and one variable cannot be in two of them.
-        if (shown.Any(s => s.Object == number && s.Cell < (int)cell + cells && (int)cell < s.Cell + s.Cells)) throw new NotSupportedException("two references to one variable of a method");
-        Array array = Array.CreateInstance(type, count);
-        object?[] there = layout.IsBytes ? [holder.Cells[cell] is byte[] bytes ? bytes[(int)offset..((int)offset + (count * SizeOf(type, layout)))] : null] : holder.Cells[(int)cell..((int)cell + cells)];
-        WriteElements(array, there, 0, layout, type);
-        shown.Add(new Shown(number, (int)cell, cells, (int)offset, array));
+        var wanted = new List<(int Cell, int Offset)>();
+        for (int i = 0; i < count; i++) wanted.Add(layout.IsBytes ? ((int)cell, (int)offset + (i * layout.Size)) : ((int)cell + (i * layout.Cells.Length), 0));
+        foreach (Shown other in shown.Where(s => s.Object == number))
+        {
+            // Two references can lead to one variable, or the second one to what stands behind the first.
+            if (other.Type == type && other.Elements.IndexOf(wanted[0]) is >= 0 and int at && other.Elements.Skip(at).Take(count).SequenceEqual(wanted))
+            {
+                other.Given = Math.Max(other.Given, at + count);
+                return new RealSpan(other.Array, at, count);
+            }
+            int met = other.Elements.FindIndex(e => wanted.Exists(w => other.Meets(e, w, layout)));
+            if (met < 0) continue;
+            // Each is an array of its own, and one variable cannot be in two of them.
+            if (met < other.Given) throw new NotSupportedException("two references to one variable of a method");
+            other.Elements.RemoveRange(met, other.Elements.Count - met);
+        }
+        // From a part of a struct, code can go on to the next one.
+        while (wanted.Count < count + 16 && Behind(wanted[^1]) is { } next && !shown.Any(s => s.Object == number && s.Elements.Exists(e => s.Meets(e, next, layout)))) wanted.Add(next);
+        Array array = Array.CreateInstance(type, wanted.Count);
+        if (!layout.IsBytes) WriteElements(array, holder.Cells[(int)cell..((int)cell + (count * layout.Cells.Length))], 0, layout, type);
+        else if (wanted.Exists(w => holder.Cells[w.Cell] is not byte[])) HasGivenUnknown = true;
+        else WriteElements(array, [wanted.SelectMany(w => ((byte[])holder.Cells[w.Cell]!)[w.Offset..(w.Offset + SizeOf(type, layout))]).ToArray()], 0, layout, type);
+        shown.Add(new Shown(number, array, type, layout) { Elements = wanted, Given = count });
         return new RealSpan(array, 0, count);
+
+        (int, int)? Behind((int Cell, int Offset) last)
+            => !layout.IsBytes || layout.Size == 0 || holder.Cells[last.Cell] is not byte[] own ? null
+                : last.Offset + (2 * layout.Size) <= own.Length ? (last.Cell, last.Offset + layout.Size)
+                : last.Offset + layout.Size == own.Length && last.Cell + 1 < holder.Cells.Length && holder.Cells[last.Cell + 1] is byte[] next && next.Length >= layout.Size ? (last.Cell + 1, 0) : null;
     }
 }

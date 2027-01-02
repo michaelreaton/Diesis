@@ -45,8 +45,10 @@ public class MissingLibraryTests
                 MemoryCheck check = runs.CheckInPieces(method, 40, seed => new RealInputs(new Random((7919 * seed) + 1), loaded));
                 // A field of a struct that nobody knows is the one thing here without an answer.
                 bool isEnd = !isThere && method.Name == "OtherOf";
+                // With the code of the library a model is followed into it, and ends where that goes on behind a field: .NET orders the fields of a struct with references itself.
+                bool isLost = isThere && method.Name == "BesideAField";
                 if (check.Difference is { } difference) wrong.Add($"{method.Display}: {difference}");
-                else if (isEnd ? check.Same > 0 || check.Why?.Contains("the field Other of another type", StringComparison.Ordinal) != true : check.Same == 0) wrong.Add($"{method.Display}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
+                else if (isLost ? check.Same > 0 || check.Lost == 0 : isEnd ? check.Same > 0 || check.Why?.Contains("the field Other of another type", StringComparison.Ordinal) != true : check.Same == 0) wrong.Add($"{method.Display}: {check.Same} inputs the same, {check.Lost} lost, {check.NotRun} not run because of {check.Why}");
             }
             Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         });

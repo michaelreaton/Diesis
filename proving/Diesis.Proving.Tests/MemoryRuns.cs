@@ -106,7 +106,7 @@ internal sealed class RealCall
     private static ref T PlaceOf<T>(object place)
     {
         if (place is RealSpot spot) return ref Unsafe.As<byte, T>(ref RealMemory.At(spot.Object, spot.Distance));
-        if (place is RealSpan { Array: { } variables }) return ref ((T[])variables)[0];
+        if (place is RealSpan { Array: { } variables } there) return ref ((T[])variables)[there.Start];
         return ref ((T[])((RealPlace)place).Array)[((RealPlace)place).Index];
     }
 

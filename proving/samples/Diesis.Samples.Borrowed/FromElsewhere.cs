@@ -338,6 +338,13 @@ internal struct TwoNames
     private string _first;
 }
 
+internal struct NameAndTwo
+{
+    public string Name;
+    public int First;
+    public int Second;
+}
+
 internal static class ByAny
 {
     public static int Shifted<T>(T by, int n) where T : struct, IShift
@@ -365,6 +372,33 @@ public static class Reached
         two[1] = b;
         Hands.ChangeNext(ref two[0]);
         return two[1];
+    }
+
+    /// <summary>The same in a struct with a reference in it.</summary>
+    public static int BesideAField(string name, int n)
+    {
+        var all = new NameAndTwo { Name = name, First = n, Second = 5 };
+        Hands.RaiseNext(ref all.First);
+        return all.Name is null ? all.Second : (10 * all.Second) + all.First;
+    }
+
+    /// <summary>In a loop, the variables of the method have another name in the model.</summary>
+    public static int BesideInALoop(string name, int n)
+    {
+        var all = new NameAndTwo { Name = name, First = n, Second = 5 };
+        for (int i = 0; i < (n & 3); i++) Hands.RaiseNext(ref all.First);
+        return all.Name is null ? all.Second : (10 * all.Second) + all.First;
+    }
+
+    /// <summary>Two references into one struct, and two to one variable.</summary>
+    public static int Swapped(string name, int n)
+    {
+        var all = new NameAndTwo { Name = name, First = n, Second = 5 };
+        Hands.Swap(ref all.First, ref all.Second);
+        Hands.Swap(ref all.Second, ref all.First);
+        Hands.Swap(ref n, ref n);
+        Hands.Swap(ref n, ref all.Second);
+        return (100 * n) + (10 * all.First) + all.Second + (all.Name is null ? 1 : 0);
     }
 
     public static int BesideAnother(int n)
