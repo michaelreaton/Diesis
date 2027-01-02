@@ -103,13 +103,13 @@ class Ready(unittest.TestCase):
         subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
         subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "a"], cwd=self.repo, check=True)
 
-    def publish(self, tests, missing=(), revision="0" * 40, seconds=60):
+    def publish(self, tests, missing=(), revision="0" * 40):
         self.data.mkdir(exist_ok=True)
         rows = []
         for name, (outcome, status) in tests.items():
             path = self.data / (name.replace("/", "-") + ".ndjson")
             path.write_text(f"{status} {name}\n")
-            rows.append(dict(name=name, outcome=outcome, path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), **({} if name == "init-prelude" else {"timeout": seconds})))
+            rows.append(dict(name=name, outcome=outcome, path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), **({} if name == "init-prelude" else {"timeout": 60})))
         (self.data / "current.json").write_text(json.dumps(dict(revision=revision, tests=rows, missing=list(missing))))
 
     def call(self, *args):
@@ -461,10 +461,21 @@ class Ready(unittest.TestCase):
         # Waiting takes no time of the processors, as on a computer that does other work.
         self.write("checker.sh", 'case "$1" in *good-one*) sleep 1.2 ;; esac\n' + CHECKER)
         self.commit()
-        self.publish(TESTS, seconds=1)
+        self.run_entry("--steps", "texts,build,tests")
+        state, kept = self.work / "diesis/ready.json", self.work / "diesis/tests.jsonl"
+        rows = [json.loads(line) for line in kept.read_text().splitlines()]
+        row = next(row for row in rows if row["name"] == "good/one")
+        self.assertGreaterEqual(row["seconds"], 1.2)
+        self.assertLess(row["cpu"], row["seconds"] - 1)
+        # The rest must not depend on how busy this computer is. So the time is written down here, and the command goes on from there.
+        row["seconds"] = 61.5
+        kept.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        done = json.loads(state.read_text())
+        del done["steps"]["tests"]
+        state.write_text(json.dumps(done))
         status, text = self.run_entry()
         self.assertEqual(status, 0, text)
-        self.assertRegex((self.work / "diesis.md").read_text(), r"- good/one took [\d.]+ s by the clock, and the Arena allows 1 s\. The processors worked on it for 0\.\d+ s\.")
+        self.assertRegex((self.work / "diesis.md").read_text(), r"- good/one took 61\.5 s by the clock, and the Arena allows 60 s\. The processors worked on it for [\d.]+ s\.")
 
     def test_a_wrong_answer_is_not_asked_for_again(self):
         self.write("checker.sh", 'printf x >> "$1.ran"\n' + CHECKER)
