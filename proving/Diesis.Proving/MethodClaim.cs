@@ -30,7 +30,7 @@ internal enum ClaimKind
 }
 
 /// <summary>One thing that a claim speaks about "for every".</summary>
-/// <param name="Name">Its name in the statement and in the example.</param>
+/// <param name="Name">Its name in the statement.</param>
 /// <param name="Type">Its type in the model.</param>
 /// <param name="Code">Its type in the code.</param>
 internal sealed record ClaimInput(string Name, ModelType Type, CilType Code)
@@ -38,8 +38,11 @@ internal sealed record ClaimInput(string Name, ModelType Type, CilType Code)
     /// <summary>Whether it is an <c>object</c> in the code, which the method tests for <see cref="Code"/>.</summary>
     public bool IsTested { get; init; }
 
+    /// <summary>Its name as C# has it. In Lean some words have a sign around them, and what nothing reads begins with an underscore.</summary>
+    public string InCode { get => field ?? CallText.Name(Name.Trim('«', '»')); init; }
+
     /// <summary>Its type as the code says it.</summary>
-    public string Declared => IsTested ? "object" : Code.Text;
+    public string Declared => IsTested ? "object" : CodeText.TypeOf(Code);
 
     /// <summary>A value for it, as C#.</summary>
     public string Show(object value) => IsTested ? CodeText.OfObject(value, Code) : CodeText.Of(value, Code);
@@ -124,7 +127,11 @@ internal sealed class MethodClaim
                 throw new NotModeledException("the question whether a result is true that is no bool", first.Display);
             case ClaimKind.Same when !TakeTheSame(one, two!) || one.Result != two!.Result || !MeanTheSame(first.Signature.ReturnType, second!.Signature.ReturnType):
                 throw new NotModeledException($"a comparison with a method that has other parameters or another result than {first.Display}", second!.Display);
-            case ClaimKind.Back when one.Parameters.Count != 1 || two!.Parameters.Count != 1 || one.Result != two.Parameters[0].Type || two.Result != one.Parameters[0].Type || !Takes(two, Given(one)) || !Takes(one, Given(two), mayTakeMore: true):
+            case ClaimKind.Same when !Taken(one).Select(static t => t.MayChange).SequenceEqual(Taken(two!).Select(static t => t.MayChange)):
+                throw new NotModeledException($"a comparison with a method that may have changed something else than {first.Display} when it throws", second!.Display);
+            // What the first one is given is a variable, so it can go everywhere. What it gives is one only when it leaves it somewhere.
+            case ClaimKind.Back when one.Parameters.Count != 1 || two!.Parameters.Count != 1 || one.Result != two.Parameters[0].Type || two.Result != one.Parameters[0].Type
+                || !Takes(two, Given(one), isVariable: Leaves(one).Any()) || !Takes(one, Given(two), isVariable: true, mayTakeMore: true):
                 throw new NotModeledException($"the way back from {first.Display}", second!.Display);
             case ClaimKind.FirstPart when one.Result.Kind != ModelTypeKind.Array || !inputs.Any(static i => i.Type.Kind == ModelTypeKind.Array):
                 throw new NotModeledException("the first part of an input or output that is no array and no list", first.Display);
@@ -132,20 +139,62 @@ internal sealed class MethodClaim
         return new MethodClaim(kind, models, one, two, inputs, ClaimLimit.Read(given, inputs));
     }
 
+    /// <summary>Something that a method takes, as C# has it.</summary>
+    /// <param name="Number">Its number among the parameters.</param>
+    /// <param name="Code">The parameter.</param>
+    /// <param name="IsRead">Whether the model has an input for it.</param>
+    /// <param name="IsWritten">Whether it can have another value when the method returns.</param>
+    /// <param name="MayChange">Whether it can have another value when the method ends, also with an exception. The caller finds there what was written before.</param>
+    private readonly record struct Thing(int Number, CodeParameter Code, bool IsRead, bool IsWritten, bool MayChange);
+
     /// <summary>
     /// Whether two methods take the same, each thing at the same place, and write the same of it. The models do not say so: an <c>int</c> and a <c>uint</c> have one type there, and so have an <c>object</c> that is tested for an
-    /// <c>int</c> and one that is tested for a <c>uint</c>. And a text that nothing reads is not there at all, so the first text of one method can stand where the other has its second.
+    /// <c>int</c> and one that is tested for a <c>uint</c>, and a number and the place of one. And a text that nothing reads is not there at all, so the first text of one method can stand where the other has its second.
     /// </summary>
     private static bool TakeTheSame(MethodModel one, MethodModel two)
     {
-        (CodeParameter Code, bool IsRead, bool IsWritten)[] first = Taken(one), second = Taken(two);
+        Thing[] first = Taken(one), second = Taken(two);
+        bool changesNothing = !first.Concat(second).Any(static t => t.MayChange);
         return one.Parameters.Select(static p => p.Type).SequenceEqual(two.Parameters.Select(static p => p.Type)) && first.Length == second.Length
-            && first.Zip(second).All(static p => p.First.IsRead == p.Second.IsRead && p.First.IsWritten == p.Second.IsWritten && p.First.Code.IsTested == p.Second.Code.IsTested && MeanTheSame(p.First.Code.Type, p.Second.Code.Type));
+            && first.Zip(second).All(p => p.First.IsRead == p.Second.IsRead && p.First.IsWritten == p.Second.IsWritten && p.First.Code.IsTested == p.Second.Code.IsTested && MeanTheSame(p.First.Code.Type, p.Second.Code.Type)
+                && (p.First.Code.Way == p.Second.Code.Way || (changesNothing && IsForReading(p.First.Code) && IsForReading(p.Second.Code))));
+
+        // What is given with `in`, and the struct that a method is called on, are places of somebody else. As long as neither method changes anything, such a place keeps what it has, and nobody can tell it from a copy.
+        static bool IsForReading(CodeParameter code) => code.Way is ParameterWay.Value or ParameterWay.In || code.IsThis;
     }
 
-    /// <summary>All that a method takes, as C# has it. An object that it is called on and does not look at is none of that.</summary>
-    private static (CodeParameter Code, bool IsRead, bool IsWritten)[] Taken(MethodModel model)
-        => [.. model.Method.Parameters.Select((p, i) => (Code: p, IsRead: model.Inputs[i] is not null, IsWritten: model.Written.Contains(i))).Where(static p => !p.Code.IsThis || p.IsRead || p.IsWritten)];
+    /// <summary>All that a method takes. An object that it is called on and does not look at is none of that.</summary>
+    private static Thing[] Taken(MethodModel model)
+    {
+        bool? mayThrow = null;
+        return [.. model.Method.Parameters.Select((p, i) => new Thing(i, p, model.Inputs[i] is not null, model.Written.Contains(i), MayChange(i))).Where(static t => !t.Code.IsThis || t.IsRead || t.IsWritten)];
+
+        bool MayChange(int number) => model.Written.Contains(number) || (model.WrittenPlaces.Any(w => w.Parameter == number) && (mayThrow ??= MayThrow(model, [])));
+    }
+
+    /// <summary>What a method leaves somewhere. What a constructor makes is a result like any other.</summary>
+    private static IEnumerable<Thing> Leaves(MethodModel model) => Taken(model).Where(t => t.IsWritten && !(t.Code.IsThis && model.Method.IsConstructor));
+
+    /// <summary>Whether a way through a method may end with an exception.</summary>
+    private static bool MayThrow(MethodModel model, HashSet<CilMethod> seen)
+    {
+        var open = new Stack<StepPlace>([model.Root]);
+        while (open.TryPop(out StepPlace? place))
+        {
+            switch (place.Step)
+            {
+                case ReturnStep or ChoiceStep or JoinStep or GoStep or NextStep: break;
+                case LoopStep loop: open.Push(loop.Round); break;
+                case CallStep { Function: null, Method: { } called }:
+                    if (seen.Add(called) && MayThrow(CodeModels.ModelOf(called), seen)) return true;
+                    break;
+                // An exception, and a calculation of which nobody here knows when it fails.
+                default: return true;
+            }
+            foreach (StepPlace next in place.Step.Places) open.Push(next);
+        }
+        return false;
+    }
 
     /// <summary>Whether two methods take and give the same as far as their signatures say. An object that only one of them is called on may be something that it does not look at.</summary>
     public static bool HaveOneSignature(CilMethod first, CilMethod second)
@@ -162,8 +211,15 @@ internal sealed class MethodClaim
             : model.Written is [var only] ? model.Method.Parameters[only].Type : null;
 
     /// <summary>Whether a method uses one thing that it is given, and can be given this. The first method of a way back may be given more, when it does not look at it.</summary>
-    private static bool Takes(MethodModel model, CilType? given, bool mayTakeMore = false)
-        => given is not null && Taken(model).Where(p => p.IsRead || (!p.IsWritten && !mayTakeMore)).ToArray() is [{ IsRead: true, Code.IsTested: false } only] && MeanTheSame(only.Code.Type, given);
+    /// <param name="model">The method.</param>
+    /// <param name="given">The type of what it is given.</param>
+    /// <param name="isVariable">Whether that is in a variable. Nothing else can be given with <c>ref</c>.</param>
+    /// <param name="mayTakeMore">Whether the method may take something else that it does not look at.</param>
+    private static bool Takes(MethodModel model, CilType? given, bool isVariable, bool mayTakeMore = false)
+        => given is not null && TakesOne(model, mayTakeMore) is { Code: var only } one && MeanTheSame(only.Type, given) && (isVariable || only.Way is ParameterWay.Value or ParameterWay.In || (only.IsThis && !one.IsWritten));
+
+    /// <summary>The only thing that a method looks at. Null when there is none or more than one, and for an <c>object</c> that it tests.</summary>
+    private static Thing? TakesOne(MethodModel model, bool mayTakeMore) => Taken(model).Where(t => t.IsRead || (!t.IsWritten && !mayTakeMore)).ToArray() is [{ IsRead: true, Code.IsTested: false } only] ? only : null;
 
     /// <summary>Whether a value means the same as one of each type. An array, a list and a span with the same elements do, and so do two dictionaries with the same content.</summary>
     private static bool MeanTheSame(CilType a, CilType b)
@@ -208,8 +264,11 @@ internal sealed class MethodClaim
     {
         // The names of the model, so that the statement and the model speak of the same.
         LeanDefinition definition = DefinitionOf(models, model);
-        CodeParameter[] codes = [.. model.Method.Parameters.Where((_, i) => model.Inputs[i] is not null)];
-        return [.. model.Parameters.Select((p, i) => new ClaimInput(definition.Parameters[i].Name, p.Type, codes[i].Type) { IsTested = codes[i].IsTested })];
+        string[] names = NamesOf(model.Method);
+        (CodeParameter Code, string Name)[] codes = [.. model.Method.Parameters.Zip(names).Where((_, i) => model.Inputs[i] is not null)];
+        return [.. model.Parameters.Select((p, i) => new ClaimInput(definition.Parameters[i].Name, p.Type, codes[i].Code.Type) { IsTested = codes[i].Code.IsTested })
+            // The condition of a test has the variables of the test, and not those of the lambda.
+            .Select((input, i) => IsLambda(model.Method) ? input : input with { InCode = codes[i].Name })];
     }
 
     private static LeanDefinition DefinitionOf(CodeModels models, MethodModel model)
@@ -288,8 +347,48 @@ internal sealed class MethodClaim
 
     private static bool Same(ModelEnd a, ModelEnd b) => a.Exception == b.Exception && (a.Exception is not null || ModelRunner.Text(a.Result) == ModelRunner.Text(b.Result));
 
-    private static string Ends(ModelEnd end, MethodModel model)
-        => end.Exception is { } thrown ? $"throws {thrown}" : end.Result is null ? "returns" : $"gives {CodeText.Of(end.Result, model.Written.Count == 0 ? model.Method.Signature.ReturnType : null)}";
+    /// <summary>What a method does in the end: what it gives, and what it leaves where.</summary>
+    private string Ends(ModelEnd end, MethodModel model)
+    {
+        if (end.Exception is { } thrown) return $"throws {thrown}";
+        if (end.Result is not { } all) return "returns";
+        CilType returns = model.Method.Signature.ReturnType;
+        (CilType Type, string? Name)[] parts =
+        [
+            .. returns.Is(PrimitiveTypeCode.Void) ? Array.Empty<(CilType, string?)>() : [(returns, null)],
+            .. model.Written.Select(n => model.Method.Parameters[n] is { IsThis: true } made && model.Method.IsConstructor ? (made.Type, (string?)null) : (model.Method.Parameters[n].Type, NamesIn(model)[n])),
+        ];
+        object[] values = parts.Length == 1 ? [all] : (object[])all;
+        return string.Join(" and ", parts.Zip(values, static (p, v) => p.Name is null ? $"gives {CodeText.Of(v, p.Type)}" : $"leaves {CodeText.Of(v, p.Type)} in {p.Name}"));
+    }
+
+    // ---- names ----------------------------------------------------------------------------
+
+    /// <summary>The names of the parameters as C# has them. An object that a method is called on has none, and in a file that no C# compiler has written another one can be missing.</summary>
+    private static string[] NamesOf(CilMethod method)
+    {
+        var used = new HashSet<string>(method.Parameters.Where(static p => !p.IsThis).Select(static p => p.Name ?? ""));
+        return [.. method.Parameters.Select((p, i) => !p.IsThis && p.Name is { Length: > 0 } name ? CallText.Name(name) : Free(p.IsThis ? "self" : $"argument{i + 1}"))];
+
+        string Free(string name)
+        {
+            while (!used.Add(name)) name += "_";
+            return name;
+        }
+    }
+
+    /// <summary>The names by which the claim speaks of the parameters of one of its methods. When two are compared, those of the first one stand for what both are given.</summary>
+    private string[] NamesIn(MethodModel model)
+    {
+        string[] names = NamesOf(model.Method);
+        if (model != Second || Kind != ClaimKind.Same) return names;
+        string[] said = NamesOf(First.Method);
+        foreach ((Thing first, Thing second) in Taken(First).Zip(Taken(model))) names[second.Number] = said[first.Number];
+        return names;
+    }
+
+    /// <summary>A parameter in the brackets of a call.</summary>
+    private static string InPlace(CodeParameter code, string name) => code.IsThis ? name : code.Way switch { ParameterWay.Ref => "ref " + name, ParameterWay.Out => "out " + name, ParameterWay.In => "in " + name, _ => name };
 
     // ---- in Lean --------------------------------------------------------------------------
 
@@ -375,54 +474,70 @@ internal sealed class MethodClaim
     /// <summary>The claim as a sentence about C#.</summary>
     public string InWords()
     {
-        string of = CallOf(static (input, _) => input.Name, static p => p.Name ?? "_"), one = Name(First) + of, left = First.Written.Count == 0 ? one : $"what {one} leaves";
+        string one = IsCondition ? NameOf(First) : CallOf(First), left = Leaves(First).Any() ? $"what {one} leaves" : one;
         string says = Kind switch
         {
             ClaimKind.Rounds => $"{NameOf(First)} never fails, however many rounds it makes and whatever they draw{(RulesInWords() is { Length: > 0 } rules ? ". After each round: " + rules : "")}",
             ClaimKind.Holds when IsCondition => ConditionText.Of(First) is { } condition ? $"{condition}  (the condition in {NameOf(First)})" : $"the condition in {NameOf(First)} is true",
             ClaimKind.Holds => $"{one} returns true",
-            ClaimKind.Same => $"{one} gives the same as {Name(Second!)}{of}, or throws the same exception",
-            ClaimKind.Back when First.Written.Count == 0 && Second!.Written.Count == 0 => $"{Name(Second)}({one}) gives {Inputs[0].Name} back",
-            ClaimKind.Back => $"{Name(Second!)} makes {Inputs[0].Name} again of {left}",
+            ClaimKind.Same => $"{one} gives the same as {CallOf(Second!)}, or throws the same exception",
+            ClaimKind.Back when !Leaves(First).Any() && !Leaves(Second!).Any() => $"{CallText.Of(Second!.Method, [.. Second.Method.Parameters.Select(_ => one)])} gives {Inputs[0].InCode} back",
+            ClaimKind.Back => $"{CallText.NameOf(Second!.Method)} makes {Inputs[0].InCode} again of {left}",
             _ => $"what {one} gives for the first n elements is how its result for the whole input begins, unless one of the two calls throws",
         };
-        string every = string.Join(", ", IsCondition ? Shown.Where(x => !IsRounds(x.Input)).Select(static x => $"{x.Input.Declared} {x.Input.Name}")
-            : InOrder(static (input, _) => $"{input.Declared} {input.Name}", static p => p.IsWritten ? "" : $"{p.Code.Type.Text} {p.Code.Name}").Where(static x => x.Length > 0));
-        return $"{(every.Length == 0 ? "" : $"For every {every}{(Limits.Count == 0 ? "" : " with " + string.Join(" and ", Limits.Select(static l => l.Text)))}{(AllConditions.Length == 0 ? "" : ", where " + string.Join(", and ", AllConditions.Select(static c => c.InWords())))}: ")}{says}.{Beside()}";
+        string every = string.Join(", ", IsCondition ? Shown.Where(x => !IsRounds(x.Input)).Select(static x => $"{x.Input.Declared} {x.Input.InCode}")
+            : Taken(First).Where(static t => t.IsRead || !t.IsWritten).Select(t => $"{DeclaredOf(t.Code)} {NamesIn(First)[t.Number]}"));
+        return $"{(every.Length == 0 ? "" : $"For every {every}{(Limits.Count == 0 ? "" : " with " + string.Join(" and ", Limits.Select(static l => l.Text)))}{(AllConditions.Length == 0 ? "" : ", where " + string.Join(", and ", new[] { First, Second }.OfType<MethodModel>().SelectMany(m => m.Conditions().Select(c => InWords(c, m))).Distinct()))}: ")}{says}.{Beside()}";
     }
 
-    /// <summary>What else has to be said, so that the sentence is true of C#: where the other method has another type, and that a method can be overridden.</summary>
+    /// <summary>A condition with the names that the claim has.</summary>
+    private string InWords(ModelCondition condition, MethodModel model)
+    {
+        return condition.Kind == ConditionKind.DifferentPlaces && !IsCondition ? (condition with { First = Said(condition.First!), Second = Said(condition.Second!) }).InWords() : condition.InWords();
+
+        // A place is a parameter, or a field of one.
+        string Said(string place)
+        {
+            string begins = place.Split('.')[0];
+            int number = model.Method.Parameters.TakeWhile(p => (p.IsThis ? "self" : p.Name) != begins).Count();
+            return number == model.Method.Parameters.Count ? place : NamesIn(model)[number] + place[begins.Length..];
+        }
+    }
+
+    /// <summary>What else has to be said, so that the sentence is true of C#: where the other method has another type, what is not said about an exception, and that a method can be overridden.</summary>
     private string Beside()
     {
         if (IsCondition) return "";
         var said = new StringBuilder();
         if (Kind == ClaimKind.Same)
         {
-            string[] others = [.. Taken(First).Zip(Taken(Second!)).Where(static p => !p.First.Code.Type.SameAs(p.Second.Code.Type)).Select(static p => $"{p.First.Code.Name} as {p.Second.Code.Type.Text}")];
-            if (others.Length > 0) said.Append(CultureInfo.InvariantCulture, $" {Name(Second!)} takes {string.Join(" and ", others)} with the same content.");
-            if (!First.Method.Signature.ReturnType.SameAs(Second!.Method.Signature.ReturnType)) said.Append(CultureInfo.InvariantCulture, $" Its result is {Second.Method.Signature.ReturnType.Text} with the same content.");
+            Thing[] first = Taken(First), second = Taken(Second!);
+            string[] others = [.. first.Zip(second).Where(static p => !p.First.Code.Type.SameAs(p.Second.Code.Type)).Select(p => $"{NamesIn(First)[p.First.Number]} as {CodeText.TypeOf(p.Second.Code.Type)}")];
+            if (others.Length > 0) said.Append(CultureInfo.InvariantCulture, $" {CallText.NameOf(Second!.Method)} takes {string.Join(" and ", others)} with the same content.");
+            if (!First.Method.Signature.ReturnType.SameAs(Second!.Method.Signature.ReturnType)) said.Append(CultureInfo.InvariantCulture, $" Its result is {CodeText.TypeOf(Second.Method.Signature.ReturnType)} with the same content.");
+            string[] changed = [.. Leaves(First).Select(t => NamesIn(First)[t.Number])];
+            if (changed.Length > 0) said.Append(CultureInfo.InvariantCulture, $" What they leave in {string.Join(" and ", changed)} is the same, too.");
+            // Both can be somewhere else in their work when they throw.
+            string[] open = [.. first.Where(static t => t.MayChange && (!t.Code.IsThis || t.IsRead)).Select(t => NamesIn(First)[t.Number])];
+            if (open.Length > 0 && MayThrow(First, []) && MayThrow(Second, [])) said.Append(CultureInfo.InvariantCulture, $" Nothing is said of what is in {string.Join(" and ", open)} after an exception.");
         }
-        foreach (string name in new[] { First, Second }.OfType<MethodModel>().Where(static m => m.Method.IsOverridable).Select(Name).Distinct())
+        else if (Kind == ClaimKind.Back && Given(First) is { } gives && TakesOne(Second!, mayTakeMore: false) is { Code.Type: var takes } && Given(Second!) is { } back)
+        {
+            if (!gives.SameAs(takes)) said.Append(CultureInfo.InvariantCulture, $" {CallText.NameOf(Second!.Method)} takes that as {CodeText.TypeOf(takes)} with the same content.");
+            if (!back.SameAs(Inputs[0].Code)) said.Append(CultureInfo.InvariantCulture, $" What comes back is {CodeText.TypeOf(back)} with the same content.");
+        }
+        foreach (string name in new[] { First, Second }.OfType<MethodModel>().Where(static m => m.Method.IsOverridable).Select(static m => CallText.NameOf(m.Method)).Distinct())
             said.Append(CultureInfo.InvariantCulture, $" This is about {name} itself, and not about a method that another class has in its place.");
         return said.ToString();
     }
 
-    /// <summary>What the first method takes, in the order of C#, and with what the model leaves out because nothing reads it.</summary>
-    private IEnumerable<string> InOrder(Func<ClaimInput, int, string> input, Func<(CodeParameter Code, bool IsRead, bool IsWritten), string> other)
-    {
-        int next = 0;
-        foreach ((CodeParameter Code, bool IsRead, bool IsWritten) taken in Taken(First))
-            yield return taken.IsRead ? input(Inputs[next], next++) : other(taken);
-    }
+    private static string DeclaredOf(CodeParameter code) => code.IsTested ? "object" : CodeText.TypeOf(code.Type);
 
-    /// <summary>What stands in the brackets of a call of the first method.</summary>
-    private string CallOf(Func<ClaimInput, int, string> input, Func<CodeParameter, string> unread)
-        => IsCondition ? $"({string.Join(", ", Inputs.Select(input))})" : $"({string.Join(", ", InOrder(input, p => !p.IsWritten ? unread(p.Code) : $"{(p.Code.IsOnlyWritten ? "out" : "ref")} {p.Code.Name}"))})";
+    /// <summary>A call of a method with the names of what it is given.</summary>
+    private string CallOf(MethodModel model) => CallText.Of(model.Method, [.. model.Method.Parameters.Zip(NamesIn(model), InPlace)]);
 
     /// <summary>What a round asks about what it leaves, as C#.</summary>
     private string RulesInWords() => string.Join(" && ", Test!.Steps!.Rules.Select(static r => ConditionText.Of(r)).OfType<string>());
-
-    private static string Name(MethodModel model) => $"{model.Method.TypeName[(model.Method.TypeName.LastIndexOf('.') + 1)..]}.{model.Method.Name}";
 
     /// <summary>The calls that a test makes for these values, before and in its rounds.</summary>
     private List<string> CallsIn(object[] values)
@@ -441,11 +556,22 @@ internal sealed class MethodClaim
     {
         if (Kind == ClaimKind.Rounds)
         {
-            string before = string.Concat(Shown.Where(x => !IsRounds(x.Input)).Select(x => $"{x.Input.Name} = {x.Input.Show(values[x.Number])}, "));
+            string before = string.Concat(Shown.Where(x => !IsRounds(x.Input)).Select(x => $"{x.Input.InCode} = {x.Input.Show(values[x.Number])}, "));
             return $"{before}{NameOf(First)} {wrong}, after these calls: {string.Join("; ", CallsIn(values))}";
         }
-        return IsCondition
-            ? $"{string.Join(", ", Shown.Select(x => $"{x.Input.Name} = {x.Input.Show(values[x.Number])}"))}: the condition in {NameOf(First)} {wrong}"
-            : $"{Name(First)}{CallOf((input, i) => input.Show(values[i]), static _ => "default")} {wrong}";
+        if (IsCondition) return $"{string.Join(", ", Shown.Select(x => $"{x.Input.InCode} = {x.Input.Show(values[x.Number])}"))}: the condition in {NameOf(First)} {wrong}";
+        // What is given with `ref`, and what the method changes, needs a variable.
+        var variables = new StringBuilder();
+        string[] given = [.. First.Method.Parameters.Select((p, i) => InPlace(p, NamesIn(First)[i]))];
+        int next = 0;
+        bool isOneOfMore = CallText.IsOneOfMore(First.Method);
+        foreach (Thing thing in Taken(First))
+        {
+            string value = thing.IsRead ? Inputs[next].Show(values[next++]) : "default", declared = DeclaredOf(thing.Code);
+            if (thing.Code.Way == ParameterWay.Out) given[thing.Number] = $"out {declared} {NamesIn(First)[thing.Number]}";
+            else if (thing.IsWritten || (!thing.Code.IsThis && thing.Code.Way != ParameterWay.Value)) variables.Append(First.Method.IsConstructor && thing.Code.IsThis ? "" : $"{declared} {NamesIn(First)[thing.Number]} = {value}; ");
+            else given[thing.Number] = isOneOfMore && !thing.Code.IsThis ? CodeText.WithType(value, declared) : value;
+        }
+        return $"{variables}{CallText.Of(First.Method, given)} {wrong}";
     }
 }

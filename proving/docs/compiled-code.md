@@ -174,7 +174,7 @@ diesis --propose Shop.Tests.dll Shop.Tests.PriceTests.Roundtrip --out Shop.Tests
 
 It says the claim in words and in Lean, looks for three seconds for values that break it, and then tries to prove it, for at most two minutes (`--seconds`). It ends with one of these:
 
-- `NO`, with a call that gives the wrong answer. Nothing is written.
+- `NO`, with a call that gives the wrong answer, as C#. Nothing is written. An object that C# cannot make with these fields, as one whose constructor calculates what it keeps, is told by them: `a Shop.Room with _doors = 0`. None of your constructors may ever make it, for the claim is about every value of the fields.
 - `PROVED`, and the folder has a file with the claim and its proof. `diesis --prove` checks it with both kernels and prints the test.
 - `OPEN`, and the file says what is left, with a `sorry` in the place of the proof.
 
@@ -186,12 +186,18 @@ It can make a claim of these:
 | a test with lambdas that return `bool` and use nothing from outside | The same of each of them |
 | a test that asks with `Assert`, also in a loop over numbers or about numbers that it draws from `Random` | Each question has the wanted answer, for every number between the limits of the loop or the draw |
 | a test that does steps on an object and asks after each of them | No step fails and no question gets the wrong answer, however many steps there are and whatever they draw |
-| two methods with the same parameters and result, which write the same of what they are given (`--claim same`) | They end in the same way: the same result, or the same exception |
+| two methods with the same parameters and result, which write the same of what they are given (`--claim same`) | They end in the same way: the same result and the same in what they write, or the same exception |
 | two methods, of which one takes what the other returns (`--claim back`) | The second one makes of the result what the first one was given |
 | a method over an array or list (`--claim first-part`) | The first part of the input gives the first part of the output |
 
 The types are those of the C# code. An `int` and a `uint` are two, also where both have 32 bits in the model. Only these count as the same: an array, a list, a span, a `Memory` and an interface such as `IEnumerable` with the same elements,
 and two dictionaries with the same content. The sentence names the other type then. Each parameter is compared with the one at the same place, also one that a method does not use. A claim about a method that can be overridden is about that method alone, and says so.
+
+`ref`, `out`, `in` and a plain value are four ways to take something, and each is compared with the same one. The struct that a method is called on is taken like a `ref`. There is one exception: when neither method changes anything that
+it is given, such a struct and what is given with `in` count as a value, since nobody can tell them from a copy. The result of the first method of `--claim back` can go to a second one that takes a value or an `in`, and not to a `ref`.
+
+**What a method changes before it throws** is not in its model, and the caller can see it. So two methods have no claim when one of them may have changed something at the exception and the other one has not. When both change the same
+things, the sentence says that it does not speak of what is in them after an exception.
 
 `--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. It is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
 test meant, only a person can say.
@@ -422,9 +428,9 @@ theorem swap_is_right (a b : BitVec 32) (apart : DifferentPlaces "a" "b") : Comp
 
 Nothing can prove `DifferentPlaces`, so it stands in the statement, and in `States` of the test, where a reader sees it. It says that what the two parameters have when the call begins shares nothing: not one array, list, object or
 variable, neither in the other, no two spans that overlap, also not as numbers of other types, and no span over a field or an element of the other. A reference to a number of another type counts too: `ref MemoryMarshal.Cast<int, byte>(values)[0]` is a `ref byte` into an `int[]`, so `static bool TryRead(byte[] from, out int value)`, which writes to `value`, asks for it. And so does one to another struct:
-in a type with `[StructLayout(LayoutKind.Explicit)]`, which needs no `unsafe`, a `Seat` and a `Coupon` can lie over each other, also with a text in each. Two parameters that are `ref`, `in`, `out` or a span are asked for it unless one of them has nothing but objects
+in a type with `[StructLayout(LayoutKind.Explicit)]`, which needs no `unsafe`, a `Seat` and a `Coupon` can lie over each other, also with a text in each. Two parameters that are `ref`, `in`, `out`, a span or a memory are asked for it unless one of them has nothing but objects
 in it and the other has none, as `ref string` and `ref int`: .NET loads no type in which an object lies over a number. A struct that says its size or where its fields are counts as one with numbers, since it can have room that is no field. Of an array or an object it is known what is in it, so `Seat[]` and `ref Coupon` need no condition, but `Seat[]` and `ref int` do. An `object` that the method tests for a struct or a number is a
-place of it, too: a struct that is called by way of an interface is called in its object, so the `this` of `((IFollows)boxed).Follow(boxed)` leads into `boxed`. With an array or a class beside it no condition is needed, and a `ref string` needs one only when the struct has a text or an object in it. Diesis does not look at what comes first: a
+place of it, too: a struct that is called by way of an interface is called in its object, so the `this` of `((IFollows)boxed).Follow(boxed)` leads into `boxed`. A span and a memory can lead there, too: a `MemoryManager<T>` gives a memory over whatever a span can be over. With an array or a class beside it no condition is needed, and a `ref string` needs one only when the struct has a text or an object in it. Diesis does not look at what comes first: a
 `TryGet(object? input, out int value)` is asked for it, too, though it may take the number out of the object before it writes. A field goes by its name, as in `"rows.Upper"`. A method that only gives a field another array, as in `rows.Upper = []`, writes into no array and needs no condition about the arrays. One that takes the old array out and hands it on, as in `int[] taken = rows.Upper; rows.Upper = []; return taken;`,
 does need it: whoever gets the array can write to it, and `rows.Lower` may be the same one. `diesis --model`, `--start` and `--propose` write the condition by themselves. **A theorem with it says nothing about a call
 in which the two are one**, and Diesis does not look for such calls: a method that makes one has no model. Some methods are refused as before, since no condition helps: one that changes an object which may also stand in an array that it is given.
@@ -626,7 +632,8 @@ Also assumed:
 - Before version 2.1.0 a model left null out for each parameter and field. A proof from that time about one with a `?` is not accepted any more: the message names the parameter, and shows the call that says the same as before,
   `Shop.Total (some prices)`. `diesis --model` says it too when it writes the models of a folder again.
 - A text can be null, wherever it stands. A model has that case, and a theorem about every text has to deal with it.
-- What is handed in as an interface such as `IReadOnlyList<T>` is an array or a `List<T>`, an `IDictionary<K, V>` is a `Dictionary<K, V>`, and a `Memory<T>` or `ReadOnlyMemory<T>` is backed by an array or a `string`. A class or `MemoryManager<T>` of your own can do anything.
+- What is handed in as an interface such as `IReadOnlyList<T>` is an array or a `List<T>`, an `IDictionary<K, V>` is a `Dictionary<K, V>`, and a `Memory<T>` or `ReadOnlyMemory<T>` gives the same span each time it is asked for it, and never fails. That is so for one over an array or a `string`. A `MemoryManager<T>` of your own can be over anything else, and a model
+  [allows for that](#two-places-and-not-one), but not for one whose `GetSpan` throws or gives another span later. A class of your own behind one of these interfaces can do anything.
 - An array has less than 2^31 elements, as all arrays of .NET have. A theorem about an array often needs that as an assumption: `a.size < 2147483648`.
 - Every `BigInteger` parameter (and any `BigInteger` in a field, array, list or span handed in) has at most 2147483584 bits. This is a limit of what a proof says about parameters: in .NET 10 and 11 a caller can construct a larger one from more than 268435448 bytes, and in .NET 11.0.0 by shifting, and a theorem speaks about no such call.
 - Texts of exception messages are made with cultures as .NET ships them; a class of one's own derived from `CultureInfo` is not looked at.
