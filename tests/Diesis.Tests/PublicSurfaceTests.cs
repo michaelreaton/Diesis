@@ -148,7 +148,7 @@ public sealed class PublicSurfaceTests
     [InlineData(typeof(Second.SecondKernel), SecondOne)]
     public void Everything_that_is_public_is_known(Type type, string known)
     {
-        string[] listed = known.Split('\n'), found = [.. type.Assembly.GetTypes().Where(static t => t.IsVisible).SelectMany(Describe).Order(StringComparer.Ordinal)];
+        string[] listed = known.ReplaceLineEndings("\n").Split('\n'), found = [.. type.Assembly.GetTypes().Where(static t => t.IsVisible).SelectMany(Describe).Order(StringComparer.Ordinal)];
         Assert.True(found.SequenceEqual(listed), $"new:\n{string.Join('\n', found.Except(listed))}\ngone:\n{string.Join('\n', listed.Except(found))}");
     }
 
