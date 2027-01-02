@@ -85,7 +85,7 @@ internal static class Record
                 if (at >= line.Length) break;
                 int to = at++;
                 int next = at;
-                while (next < line.Length && line[next] == (byte)' ') next++;
+                while (next < line.Length && line[next] is (byte)' ' or (byte)'\t' or (byte)'\r') next++;
                 if (next < line.Length && line[next] == (byte)':') key = KeyOf(line[from..to]);
             }
             else if (c == (byte)'{')

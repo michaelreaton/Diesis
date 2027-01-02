@@ -32,15 +32,19 @@ internal static class Program
           --report FILE      a new file for what was asked and what came out, as JSON
           --copies N         write a large export: N copies of a small one, each below a name of its own
         The exit status is 0 if each test that could be put in was rejected at each place, and its right part accepted there. It is 1 if something
-        wrong was accepted, 2 if anything else is missing or not as it has to be, and 64 for a command that is not understood.
+        wrong was accepted, 2 if anything else is missing or not as it has to be, and 64 for a command that is not understood, and on Windows.
         """;
 
     private static readonly string[] Known = ["run", "in", "programs", "large", "workers", "seconds", "scratch", "report", "copies", "of", "to"];
     private static readonly string[] ToWrite = ["copies", "of", "to"];
     private static readonly JsonSerializerOptions Spaced = new() { WriteIndented = true };
 
-    public static int Main(string[] args)
+    public static int Main(string[] args) => Run(args, OperatingSystem.IsWindows());
+
+    public static int Run(string[] args, bool onWindows)
     {
+        // What "bash" starts there is often a WSL without a Linux in it. Then the checker has no answer about anything, and nothing says why.
+        if (onWindows) return Wrong("This program asks checkers in the way of the Kernel Arena, with bash on Linux. It does not run on Windows. There it can be used inside of WSL, the Linux that Windows can have.");
         var options = new Dictionary<string, string>();
         List<string> files = [], programs = [];
         for (int i = 0; i < args.Length; i++)

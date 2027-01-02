@@ -36,7 +36,20 @@ internal sealed class LargeFile : IDisposable
     {
         _path = path;
         _file = File.OpenHandle(path, options: FileOptions.SequentialScan);
-        _length = RandomAccess.GetLength(_file);
+        try
+        {
+            _length = RandomAccess.GetLength(_file);
+            (Hash, Total) = Read();
+        }
+        catch
+        {
+            _file.Dispose(); // nobody has this object, so nobody else can
+            throw;
+        }
+    }
+
+    private (string Hash, Counts Total) Read()
+    {
         var tables = new Tables();
         List<long> declared = [];
         long end = 0;
@@ -49,7 +62,7 @@ internal sealed class LargeFile : IDisposable
             {
                 int length = rest.IndexOf((byte)'\n') + 1;
                 // What is put in behind it would become a part of it.
-                if (length == 0) throw new InvalidDataException($"{path}: the last line has no end, so nothing can be put in behind it.");
+                if (length == 0) throw new InvalidDataException($"{_path}: the last line has no end, so nothing can be put in behind it.");
                 end += length;
                 if (Places.Count == 0)
                 {
@@ -60,7 +73,7 @@ internal sealed class LargeFile : IDisposable
                 {
                     Counts before = tables.Counts;
                     (LineKind kind, ulong content) = tables.Add(rest[..(length - 1)], declared);
-                    if (kind == LineKind.Other && length > 1) throw new InvalidDataException($"{path}: a line that defines nothing ends at byte {end}.");
+                    if (kind == LineKind.Other && length > 1) throw new InvalidDataException($"{_path}: a line that defines nothing ends at byte {end}.");
                     if (kind == LineKind.Declaration)
                     {
                         Places.Add(new(end, before));
@@ -70,8 +83,7 @@ internal sealed class LargeFile : IDisposable
                 rest = rest[length..];
             }
         }
-        Total = tables.Counts;
-        Hash = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return (Convert.ToHexStringLower(hash.GetHashAndReset()), tables.Counts);
     }
 
     /// <summary>The SHA-256 of the file as it was read.</summary>

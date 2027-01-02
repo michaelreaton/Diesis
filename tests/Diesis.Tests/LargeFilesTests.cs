@@ -157,8 +157,10 @@ public sealed class LargeFilesTests : IDisposable
         Assert.Contains("t_wrap (small)", output, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void A_file_that_would_take_from_the_large_one_what_it_lacks_is_not_put_in()
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void A_file_that_would_take_from_the_large_one_what_it_lacks_is_not_put_in(string end)
     {
         string path = Path.Combine(_dir, "large.ndjson");
         File.WriteAllText(path, Gate);
@@ -170,16 +172,125 @@ public sealed class LargeFilesTests : IDisposable
             {"axiom":{"isUnsafe":false,"levelParams":[],"name":2,"type":0}}
 
             """;
-        Assert.Contains("uses True without declaring it", new SmallFile(Encoding.UTF8.GetBytes(uses)).For(large).WhyNot, StringComparison.Ordinal);
+        Assert.Contains("uses True without declaring it", new SmallFile(Encoding.UTF8.GetBytes(uses.ReplaceLineEndings(end))).For(large).WhyNot, StringComparison.Ordinal);
         string number = Header + "{\"ie\":0,\"natVal\":\"1\"}\n";
-        Assert.Contains("no Nat", new SmallFile(Encoding.UTF8.GetBytes(number)).For(large).WhyNot, StringComparison.Ordinal);
+        Assert.Contains("no Nat", new SmallFile(Encoding.UTF8.GetBytes(number.ReplaceLineEndings(end))).For(large).WhyNot, StringComparison.Ordinal);
         string own = Header + """
             {"in":1,"str":{"pre":0,"str":"Nat"}}
             {"ie":0,"sort":0}
             {"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
 
             """;
-        Assert.Contains("a Nat of its own", new SmallFile(Encoding.UTF8.GetBytes(own)).For(large).WhyNot, StringComparison.Ordinal);
+        Assert.Contains("a Nat of its own", new SmallFile(Encoding.UTF8.GetBytes(own.ReplaceLineEndings(end))).For(large).WhyNot, StringComparison.Ordinal);
+    }
+
+    /// <summary>A checker takes all of these for the same name. So the small file has another <c>t</c> and another <c>t.α</c>, and both need other names in the large one. Otherwise the
+    /// checker would reject it because a name is there twice, and what is wrong in it would not be tried.</summary>
+    [Theory]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"t"}}""", """{"in":2,"str":{"pre":1,"str":"α"}}""")]
+    [InlineData("""{"in": 1, "str": {"pre": 0, "str": "t"}}""", """{ "in" : 2 , "str" : { "pre" : 1 , "str" : "α" } } """)]
+    [InlineData("""{"str":{"str":"t","pre":0},"in":1}""", """{"str":{"pre":1,"str":"α"},"in":2}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"\u0074"}}""", """{"in":2,"str":{"str":"\u03B1","pre":1}}""")]
+    [InlineData("{\"in\"\t:1,\"str\":{\"pre\"\t:\t0,\"str\":\"t\"}}\t", "{\"in\":2,\"str\"\r:{\"pre\":1,\"str\":\"α\"}}\r")]
+    public void A_name_is_the_same_however_its_line_is_written(string first, string second)
+    {
+        string path = Path.Combine(_dir, "large.ndjson"), third = """{"in":3,"str":{"pre":1,"str":"7"}}""", type = """{"ie":0,"sort":0}""";
+        string[] axioms = [.. Enumerable.Range(1, 3).Select(static name => $$$"""{"axiom":{"isUnsafe":false,"levelParams":[],"name":{{{name}}},"type":0}}""")];
+        static string Lines(params string[] lines) => Header + string.Join('\n', lines) + "\n";
+        File.WriteAllText(path, Lines(["""{"in":1,"str":{"pre":0,"str":"t"}}""", """{"in":2,"str":{"pre":1,"str":"α"}}""", """{"in":3,"num":{"i":7,"pre":1}}""", type, .. axioms]));
+        using var large = new LargeFile(path);
+        Assert.Equal(3, large.Declared.Count);
+
+        // The same declarations: nothing is left of the small file but its names and its type.
+        string same = PutIn(large, Lines([first, second, type, .. axioms[..2]]), 3, out SmallFile.Plan plan);
+        Assert.Equal((2, 0), (plan.Dropped.Count, plan.Renamed.Count));
+        Assert.Equal(3, Said(same).Count);
+
+        // Another type for both. The first one gets a name of its own, and with it all names below it.
+        string other = Lines([first, second, third, """{"il":1,"succ":0}""", """{"ie":0,"sort":1}""", .. axioms[..2]]);
+        string both = PutIn(large, other, 3, out plan);
+        Assert.Empty(plan.Dropped);
+        Assert.Equal(0, Assert.Single(plan.Renamed));
+        List<string> names = [.. both.Split('\n', StringSplitOptions.RemoveEmptyEntries).Skip(1).Select(static line => JsonNode.Parse(line)!["str"]?["str"]).OfType<JsonNode>().Select(static name => (string)name!)];
+        Assert.Equal(["t", "α", "t (small)", "α", "7"], names);
+        Assert.Equal(5, Said(both).Distinct().Count());
+
+        // A name that ends with a number cannot get another one, and that is said of the same name only.
+        string numbers = other.Replace("\"name\":1,", "\"name\":3,", StringComparison.Ordinal);
+        plan = new SmallFile(Encoding.UTF8.GetBytes(numbers.Replace("\"name\":2,", "\"name\":3,", StringComparison.Ordinal))).For(large);
+        Assert.Equal((null, 0), (plan.WhyNot, plan.Renamed.Count)); // the large file has no text 7 below t
+        foreach (string number in (string[])["""{"in":3,"num":{"i":7,"pre":1}}""", """{"num": {"pre": 1, "i": 7}, "in": 3}"""])
+            Assert.Equal("its t.7 cannot have another name", new SmallFile(Encoding.UTF8.GetBytes(numbers.Replace(third, number, StringComparison.Ordinal))).For(large).WhyNot);
+    }
+
+    /// <summary>No name that a reader of JSON understands. The first one has half of a character.</summary>
+    [Theory]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"\ud800"}}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"t"}}}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"t","str":"t"}}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"pre":0,"str":"t"}}""")]
+    [InlineData("""{"in":1,"in":1,"str":{"pre":0,"str":"t"}}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"t"},"num":{"pre":0,"i":1}}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":"t"},"num":{}}""")]
+    [InlineData("""{"in":1,"str":{"pre":0,"str":7}}""")]
+    [InlineData("""{"in":1,"num":{"pre":0,"i":"7"}}""")]
+    [InlineData("""{"in":1,"str":{"str":"t"}}""")]
+    [InlineData("""{"in":1,"str":{"pre":0}}""")]
+    [InlineData("""{"in":1}""")]
+    [InlineData("""{"in":1,"str":[]}""")]
+    [InlineData("""{"in":1,"str":{"pre":"0","str":"t"}}""")]
+    [InlineData("""{"str":{"pre":0,"str":"t"}}""")]
+    [InlineData("""["in",1]""")]
+    [InlineData("")]
+    public void What_is_no_name_is_not_taken_for_one(string line)
+        => Assert.Null(NameLine.Of(Encoding.UTF8.GetBytes(line)));
+
+    /// <summary>In a file that has to be rejected this can be what is wrong.</summary>
+    [Fact]
+    public void A_name_that_cannot_be_read_goes_in_as_it_is()
+    {
+        using var large = new LargeFile(Copies(1));
+        foreach (string line in (string[])["""{"in":1,"str":{"pre":0,"str":"\ud800"}}""", """{"in":1,"str":{"pre":0,"str":"t"}}}""", """{"in":1,"str":{"pre":0,"str":"t","str":"t"}}"""])
+            Assert.Contains($"\n{line}\n", PutIn(large, $"{Header}{line}\n", 0, out _), StringComparison.Ordinal);
+    }
+
+    /// <summary>Whoever gets the reason has no object to close, and on Windows nobody can delete the file before it is closed.</summary>
+    [Fact]
+    public void A_large_file_that_is_refused_is_closed()
+    {
+        string path = Path.Combine(_dir, "large.ndjson");
+        File.WriteAllText(path, Gate[..^1]);
+        Assert.Contains("the last line has no end", Assert.Throws<InvalidDataException>(() => new LargeFile(path)).Message, StringComparison.Ordinal);
+        using FileStream alone = new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.NotEqual(0, alone.Length);
+    }
+
+    /// <summary>It asks nobody there and writes nothing, also when everything else is right.</summary>
+    [Fact]
+    public void On_Windows_the_program_says_where_it_runs_and_does_nothing()
+    {
+        string copies = Path.Combine(_dir, "copies.ndjson");
+        string[][] calls = [[], ["--run", "exit 0", "--large", Large, WrongFile], ["--copies", "2", "--of", ExportText.FixturePath("gate-a.ndjson"), "--to", copies]];
+        foreach (string[] call in calls)
+        {
+            (int exit, string said) = Said(() => LargeFiles.Program.Run(call, onWindows: true));
+            Assert.Equal(64, exit);
+            Assert.Contains("does not run on Windows. There it can be used inside of WSL", said, StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFileSystemEntries(_dir));
+            if (OperatingSystem.IsWindows()) Assert.Equal((exit, said), Said(() => LargeFiles.Program.Main(call)));
+        }
+        // Everywhere else the last one writes its file.
+        Assert.Equal(0, LargeFiles.Program.Run(calls[^1], onWindows: false));
+        Assert.True(File.Exists(copies));
+
+        static (int Exit, string Said) Said(Func<int> run)
+        {
+            TextWriter before = Console.Error;
+            using var error = new StringWriter();
+            Console.SetError(error);
+            try { return (run(), error.ToString()); }
+            finally { Console.SetError(before); }
+        }
     }
 
     [Theory]
@@ -267,6 +378,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void The_report_says_what_was_asked_and_what_came_out()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Assert.Equal(0, Ask());
         string[] lines = File.ReadAllLines(Large);
@@ -285,6 +397,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_report_that_is_there_is_refused()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Assert.Equal(0, Ask());
         (int asked, string report) = (Asked, File.ReadAllText(Report));
@@ -297,6 +410,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void Each_wrong_file_needs_the_right_one_at_the_same_place()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         // One right part has no answer, or one is rejected, or one wrong file has no answer. All others are as they have to be.
         foreach ((string what, int exit) in ((string, int)[])[("!", 137), ("!", 1), ("", 137)])
@@ -313,6 +427,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_wrong_file_that_is_accepted_is_found_also_when_it_is_accepted_alone()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("mood", $"if {InTheLargeFile}; then exit 0; fi");
         Assert.Equal(1, Ask());
@@ -330,6 +445,7 @@ public sealed class LargeFilesTests : IDisposable
     [InlineData("", "; rmdir \"$D/once\"")]
     public void A_wrong_file_that_is_accepted_once_is_accepted(string before, string andAgain)
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Assert.Equal(Header.TrimEnd(), File.ReadLines(Large).First());
         Write("wrong.ndjson", before + Header + Mine);
@@ -344,6 +460,7 @@ public sealed class LargeFilesTests : IDisposable
     [InlineData(137, null)]
     public void A_file_with_only_a_wrong_first_line_is_not_put_in(int exit, string? why)
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("wrong.ndjson", " " + Header + Mine.Replace("wrong", "fine", StringComparison.Ordinal));
         Write("mood", $"if head -n 1 \"$1\" | grep '^ ' > /dev/null; then exit {exit}; fi");
@@ -359,6 +476,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_wrong_file_is_never_its_own_right_part()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         // It says that the last declaration is the first wrong one. What comes before that is right, and all of it is the wrong file.
         Write("mood", $"if [ $(grep -c '\"axiom\"' \"$1\") -lt 2 ]; then exit 0; fi; {OnlyOnce}");
@@ -369,6 +487,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_file_whose_fault_would_be_left_out_is_not_put_in()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         string[] lines = Gate.Split('\n');
         int first = Array.FindIndex(lines, static line => line.StartsWith("{\"inductive\"", StringComparison.Ordinal));
@@ -385,6 +504,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_large_file_without_an_end_of_its_last_line_is_refused()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         File.WriteAllText(Large, File.ReadAllText(Large)[..^1]);
         Assert.Equal(2, Ask());
@@ -394,6 +514,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_command_that_would_run_the_original_is_refused()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Assert.Equal(64, AskAgain($"bash '{_dir}/checker/run.sh' \"$IN\""));
         Assert.Equal(0, Asked);
@@ -403,6 +524,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_part_that_the_checker_gives_no_answer_about_is_no_right_part()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("mood", "if ! grep -q '\"wrong\"' \"$1\"; then exit 137; fi");
         Assert.Equal(2, Ask());
@@ -419,6 +541,7 @@ public sealed class LargeFilesTests : IDisposable
     [InlineData("strict.", "lenient", 0)]
     public void The_checker_that_answers_is_the_one_that_was_there_at_the_beginning(string first, string then, int exit)
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("checker/settings", first);
         Assert.Equal(exit, Ask());
@@ -437,6 +560,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_checker_that_changes_itself_has_no_report()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("mood", "chmod u+w checker checker/settings; printf x >> checker/settings");
         Assert.Equal(2, Ask());
@@ -456,7 +580,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void Who_may_run_a_program_belongs_to_what_it_is()
     {
-        if (OperatingSystem.IsWindows()) return; // the name says it there
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Assert.Equal(0, Ask());
         string hash = (string)Found["Programs"]!;
@@ -469,7 +593,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_large_file_that_changes_for_a_while_has_no_report()
     {
-        if (OperatingSystem.IsWindows()) return; // nobody can write to an open file there
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("first", File.ReadAllText(Large));
         Write("second", File.ReadAllText(Large).Replace("copy1", "copy9", StringComparison.Ordinal));
@@ -485,7 +609,7 @@ public sealed class LargeFilesTests : IDisposable
     [InlineData("cp \"$D/large.ndjson\" \"$D/other\"; echo >> \"$D/other\"; mv \"$D/other\" \"$D/large.ndjson\"")]
     public void A_large_file_that_changes_while_the_tests_run_has_no_report(string change)
     {
-        if (OperatingSystem.IsWindows()) return; // nobody can write to an open file there
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("mood", $"if [ ! -e \"$D/once\" ]; then touch \"$D/once\"; {change}; fi");
         Assert.Equal(2, Ask());
@@ -495,6 +619,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void Only_what_stands_in_the_command_changes_the_checker()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Write("mood", "if env | grep -qi LargeFilesTest; then exit 0; fi");
         string[] names = ["DIESIS_LargeFilesTest", "DOTNET_LargeFilesTest", "MODE_LargeFilesTest", "LargeFilesTest"];
@@ -511,6 +636,7 @@ public sealed class LargeFilesTests : IDisposable
     [InlineData("../mood", 2)]
     public void What_lies_outside_of_the_folder_is_not_copied(string program, int exit)
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Assert.Equal(exit, LargeFiles.Program.Main(["--run", "if grep -q '\"wrong\"' \"$IN\"; then exit 1; fi", "--in", Path.Combine(_dir, "checker"), "--programs", program, "--large", Large, "--scratch", _dir, "--report", Report, WrongFile]));
         Assert.Equal(exit == 0, File.Exists(Report));
@@ -522,7 +648,7 @@ public sealed class LargeFilesTests : IDisposable
     [InlineData("more")]
     public void A_link_to_another_folder_is_not_copied(string to)
     {
-        if (OperatingSystem.IsWindows()) return; // not everybody may make one there
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         Directory.CreateDirectory(Path.Combine(_dir, "more"));
         Directory.CreateSymbolicLink(Path.Combine(_dir, "checker", "elsewhere"), Path.Combine(_dir, to));
@@ -549,6 +675,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void What_is_missing_or_cannot_be_put_in_is_said()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         Begin();
         string list = Path.Combine(_dir, "list.json");
         void List(params (string Name, string? Path)[] tests) => File.WriteAllText(list, new JsonObject
@@ -609,6 +736,7 @@ public sealed class LargeFilesTests : IDisposable
     [Fact]
     public void A_checker_that_accepts_a_wrong_declaration_only_in_a_large_file_is_found()
     {
+        if (OperatingSystem.IsWindows()) return; // the program does not run there
         File.Move(Copies(4), Large);
         ExportModel broken = ExportModel.Load(ExportText.FixturePath("gate-a.ndjson"));
         broken.Break("t_wrap");

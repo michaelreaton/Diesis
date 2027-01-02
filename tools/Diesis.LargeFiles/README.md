@@ -12,6 +12,8 @@ dotnet run -c Release --project tools/Diesis.LargeFiles -- --run 'bash scripts/a
 This is for a clone in which the `build` lines of [our entry](../../arena/diesis.yaml) have made `arena-bin`. On a processor that cannot run the native programs there, the command needs .NET too:
 `--programs .dotnet`, and the lines before the last one under `run` in the entry.
 
+It asks the checker with `bash`, as the Arena does, so it is for Linux and macOS. On Windows it ends with 64 and a sentence that says this, before it reads anything. Use it inside of WSL there.
+
 `TESTS` are exports that have to be rejected, or the list that `scripts/arena-tests.py DATA sync` writes (`current.json`).
 `--run` is any command: exit status 0 means accepted and 1 rejected. So it can be another checker. It runs in a new folder that has only what `--programs` names.
 That the large export is right is what you say: the checker is not asked about it without something in it.
@@ -26,7 +28,7 @@ program had damaged would look like a test that was passed.
 | 0 | At each place each test was rejected, and its right part accepted |
 | 1 | Something wrong was accepted, even if the same text was rejected another time |
 | 2 | Anything else is missing or not as it has to be. So it is if nothing could be put in |
-| 64 | The command is not understood |
+| 64 | The command is not understood, or this is Windows |
 
 ## What is asked is one build
 
@@ -61,7 +63,9 @@ wants to deceive.
 - The large file has to have an end of its last line. Otherwise what is put in would become a part of that line, so such a file is refused.
 - "The beginning" is right behind the first line, or behind the last declaration that the small file shares with the large one.
 - A declaration that the large file has too, word for word, is left out. One of the same name that says something else
-  gets ` (small)` behind its name.
+  gets ` (small)` behind its name. So does one that says the same and is written in another way, such as with spaces.
+- Two names are the same if they say the same, however their lines are written: with spaces, with the end of a line of Windows, in another order, or with `\u03b1` in place of `α`. A line of a name that
+  cannot be read as JSON goes in as it is, and is taken for a name of its own.
 
 ## What cannot be put in
 

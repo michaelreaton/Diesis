@@ -130,7 +130,7 @@ internal sealed class SmallFile
             {
                 if (!large.Declared.ContainsKey(_tables.Name(name)) || IsMoved(name, moved, parents)) continue;
                 if (KnownToKernels.Contains(Text(name))) return plan with { WhyNot = $"it has a {Text(name)} of its own" };
-                if (name <= 0 || name > ids.Count || LineOf(ids[(int)name - 1]).IndexOf("\"str\":{"u8) < 0)
+                if (name <= 0 || name > ids.Count || NameLine.Of(LineOf(ids[(int)name - 1])) is not { IsText: true })
                     return plan with { WhyNot = $"its {Text(name)} cannot have another name" };
                 moved.Add(name);
                 plan.Renamed.Add(ids[(int)name - 1]);
@@ -176,11 +176,7 @@ internal sealed class SmallFile
         {
             if (plan.Dropped.Contains(i)) continue;
             ReadOnlySpan<byte> line = LineOf(i);
-            if (plan.Renamed.Contains(i))
-            {
-                int end = line.LastIndexOf((byte)'"');
-                line = (byte[])[.. line[..end], .. " (small)"u8, .. line[end..]];
-            }
+            if (plan.Renamed.Contains(i) && NameLine.Of(line) is { } name) line = (byte[])[.. line[..name.End], .. " (small)"u8, .. line[name.End..]];
             Record.Visit(line, ref mover);
             to.Add("\n"u8);
         }
@@ -204,13 +200,11 @@ internal sealed class SmallFile
 
     private (long Parent, string Last) NameOf(int line)
     {
+        if (NameLine.Of(LineOf(line)) is { } name) return (name.Parent, name.Last);
         long parent = 0;
         foreach ((Number kind, long to) in PointsOf(line))
             if (kind == Number.Parent) parent = to;
-        string text = Encoding.UTF8.GetString(LineOf(line));
-        int at = text.LastIndexOf("\"str\":\"", StringComparison.Ordinal);
-        if (at >= 0) return (parent, text[(at + 7)..].TrimEnd('}', '"', ' '));
-        return (parent, text);
+        return (parent, Encoding.UTF8.GetString(LineOf(line)));
     }
 
     private List<(Number Kind, long To)> PointsOf(int line)

@@ -12,8 +12,8 @@ namespace Diesis.LargeFiles;
 internal enum LineKind { Other, Name, Level, Term, Declaration }
 
 /// <summary>
-/// A number for each name, level, term and declaration that depends on its content alone and not on where it stands. Two that are
-/// the same in two exports have the same number. Two that differ nearly never have: a mistake here makes a test useless and no verdict wrong.
+/// A number for each name, level, term and declaration that depends on its content alone and not on where it stands. Two names that are
+/// the same in two exports have the same number, and so has everything else that is the same and is written in the same way. Two that differ nearly never have.
 /// </summary>
 internal sealed class Tables
 {
@@ -41,11 +41,19 @@ internal sealed class Tables
         Record.Visit(line, ref reader);
         switch (reader.Kind)
         {
-            case LineKind.Name: _names.Add(reader.Content); break;
+            case LineKind.Name: _names.Add(NameLine.Of(line) is { } name ? Of(name) : reader.Content); break;
             case LineKind.Level: _levels.Add(reader.Content); break;
             case LineKind.Term: _terms.Add(reader.Content); break;
         }
         return (reader.Kind == LineKind.Other && declared.Count > 0 ? LineKind.Declaration : reader.Kind, reader.Content);
+    }
+
+    // By what the name is, and not by how its line is written. A line that cannot be read is a name of its own.
+    private ulong Of(NameLine name)
+    {
+        ulong sum = Mix(name.IsText ? 1UL : 2UL, Of(_names, name.Parent));
+        foreach (char c in name.Last) sum = Mix(sum, c);
+        return sum;
     }
 
     private static ulong Of(List<ulong> table, long number)
