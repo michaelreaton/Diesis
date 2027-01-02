@@ -29,6 +29,8 @@ dotnet test proving/Diesis.Proving.Tests -c Release --no-build
 dotnet run --project proving/Diesis.Proving -c Release -- --model Shop.dll Shop.Pricing
 ```
 
+The tests of models that have all objects in one memory run many methods beside .NET and take long. `bash proving/scripts/run-tests.sh PART` runs one part of all tests: `tasks`, `memory`, `classes`, or `rest` for everything else.
+
 The program knows every command of `diesis` besides its own seven. `scripts/pack.sh` makes the packages for test projects, one for each version of Lean,
 and a `diesis` for all versions with these commands. **This `diesis` is the one to publish**, and not the one that Diesis makes without this folder.
 

@@ -1,7 +1,8 @@
 name: C# proofs
 
-# The framework in proving/, called by ci.yml: its build with warnings as errors and its tests, and on
-# Linux its packages, used by projects outside the repository, and Diesis built without it. The proofs
+# The framework in proving/, called by ci.yml: its build with warnings as errors and its tests, in
+# four parts (proving/scripts/run-tests.sh), three of them for one Lean version only, and on Linux
+# its packages, used by projects outside the repository, and Diesis built without it. The proofs
 # about the kernel itself are checked by Lean's own kernel too, so that Diesis is not its own judge.
 # Largo is a checker of its own in proving/largo: its tests, and its model and proofs with Lean.
 
@@ -56,14 +57,52 @@ jobs:
         shell: bash
         run: dotnet build proving/Diesis.Proving.slnx -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" -warnaserror
 
+      # All but what the next job runs.
       - name: Tests
         shell: bash
-        run: dotnet test proving/Diesis.Proving.Tests -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" --no-build
+        run: bash proving/scripts/run-tests.sh rest "$LEAN" "$NET"
 
       # Four calculations of the kernel itself, proved with the framework.
       - name: Proofs about the kernel
         shell: bash
         run: dotnet test proving/kernel -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" --no-build
+
+  # The long comparisons of models with .NET itself. They use nothing of Lean, so they run for the first version only.
+  models:
+    name: ${{ matrix.system }}, models beside .NET ${{ matrix.net }}, ${{ matrix.part }}
+    runs-on: ${{ matrix.system == 'Linux' && 'ubuntu-latest' || matrix.system == 'Windows' && (vars.CI_WINDOWS_RUNNER || 'windows-latest') || (vars.CI_MACOS_RUNNER || 'macos-latest') }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.systems) }}
+        net: ['11.0', '10.0']
+        part: [tasks, memory, classes]
+    env:
+      LEAN: ${{ fromJSON(inputs.profiles)[0] }}
+      NET: ${{ matrix.net }}
+      PART: ${{ matrix.part }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      # Without the analyzers, as the jobs above have asked them.
+      - name: Build
+        shell: bash
+        run: dotnet build proving/Diesis.Proving.Tests -c Release -p:LeanVersion="$LEAN" -p:NetVersion="$NET" -p:RunAnalyzers=false -warnaserror
+
+      - name: Tests
+        shell: bash
+        run: bash proving/scripts/run-tests.sh "$PART" "$LEAN" "$NET"
 
   kernel:
     name: Lean checks the proofs about the kernel
