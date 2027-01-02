@@ -134,18 +134,21 @@ internal sealed partial class MethodTranslator
             if (_asideFrom.TryGetValue(place.Variable, out List<ModelPlace>? from))
                 foreach (ModelPlace before in from) Find(before with { Path = before.Path.AddRange(place.Path) }, isField);
 
-            int parameter = place.Variable - _parameters.Count - _localTypes.Length;
+            // A struct that was given by its value is a copy, but the arrays and objects in it are those of the caller.
+            bool isInStruct = place.Variable < _parameters.Count;
+            int parameter = isInStruct ? place.Variable : place.Variable - _parameters.Count - _localTypes.Length;
             if (parameter < 0 || parameter >= _parameters.Count) return;
             ModelType type = TypeOfPlace(_parameters[parameter]);
             int start = 0;
             while (type.IsOptional) (type, start) = (type.Element!, start + 1);
-            int whole = start;
+            int whole = isInStruct ? -1 : start;
             for (int i = start; i < place.Path.Length; i++)
             {
                 PlaceStep step = place.Path[i];
                 type = step.In(type);
                 if (type.IsReference && !(isField && i == place.Path.Length - 1)) whole = i + 1;
             }
+            if (whole < 0) return;
             if (place.Path.Take(whole).Any(static s => s.Index is not null)) throw Refuse("a change of an object in an array");
             ImmutableArray<int> path = [.. place.Path.Take(whole).Skip(start).Select(static s => s.Field)];
             if (!found.Any(w => w.Is(parameter, path))) found.Add(new WrittenPlace(parameter, path));
@@ -164,7 +167,8 @@ internal sealed partial class MethodTranslator
             if (!model.Written.Contains(written.Parameter)) RequireNothingReplaced(callee, place, TypeKnown(model, written), state, instruction);
             NoteChange(place, state);
             NoteWrite(place, isField: false);
-            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && argument.Place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place.Shown);
+            _changedByCalls.Add((TraceOf(place.Shown, state, instruction), instruction));
+            if (!(callee.IsConstructor && written.Parameter == 0 && written.Path.IsEmpty && place.Path.IsEmpty && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType))) _writtenByCalls.Add(place.Shown);
         }
     }
 

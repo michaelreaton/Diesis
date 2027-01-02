@@ -83,9 +83,9 @@ internal sealed partial class MethodTranslator
     private void NoteChange(ModelPlace place, CodeState state)
     {
         if (state.Variable(place.Variable) is not { } content) return;
-        // The elements of a list are in no array that a span is made of here.
+        // The elements of a list are in no array that a span is made of here. An array in one of its elements can be.
         CilType? list = place.Variable >= FirstMade ? _madeTypes[place.Variable] : place.Variable >= _parameters.Count + _localTypes.Length ? _parameters[place.Variable - _parameters.Count - _localTypes.Length].Type : null;
-        if (list is not null && CodeTypes.ElementOfList(list) is not null) return;
+        if (list is not null && CodeTypes.ElementOfList(list) is not null && place.Path.IsEmpty) return;
         _changedEntries.Add((place.Variable, content.Type));
     }
 
@@ -145,7 +145,7 @@ internal sealed partial class MethodTranslator
     {
         ModelValue content = Read(state, span, instruction);
         bool sourceImmutable = IsImmutable(span);
-        if (!_partsArePlaces || span.Place is not { } array) return PartOfContent(content, sourceImmutable, span.Place?.Variable, start, length, type, instruction, state, ref place);
+        if (!_partsArePlaces || span.Place is not { } array) return PartOfContent(content, sourceImmutable, span.Place, start, length, type, instruction, state, ref place);
         if (!IsPartOf(content, start, ref length, instruction, ref place)) return false;
         if (place is null) return true;
         if (!sourceImmutable) _placesOfParts.Add(content.Type);
@@ -233,7 +233,7 @@ internal sealed partial class MethodTranslator
         return PartOf(ExactSpanOf(raw, type, state, instruction), start, length, type, instruction, state, ref place);
     }
 
-    private bool PartOfContent(ModelValue content, bool sourceImmutable, int? sourceVar, ModelValue start, ModelValue? length, CilType type, CilInstruction instruction, CodeState state, ref StepPlace? place)
+    private bool PartOfContent(ModelValue content, bool sourceImmutable, ModelPlace? source, ModelValue start, ModelValue? length, CilType type, CilInstruction instruction, CodeState state, ref StepPlace? place)
     {
         if (!IsPartOf(content, start, ref length, instruction, ref place)) return false;
         if (place is null) return true;
@@ -247,7 +247,8 @@ internal sealed partial class MethodTranslator
         else
         {
             _partsOf.Add(content.Type);
-            if (sourceVar is { } sv) _slicedFrom.Add(sv);
+            if (source is { } array) _slicedFrom.Add(array.Variable);
+            NoteCopyOfPart(sliceVar, source, state, instruction);
         }
         return true;
     }
@@ -504,7 +505,7 @@ internal sealed partial class MethodTranslator
         {
             ModelValue? count = types.Length == 3 ? PopNumber(state, instruction) : null, start = types.Length >= 2 ? PopNumber(state, instruction) : null;
             ModelValue units = _values.Units(PopText(state, instruction));
-            if (start is not null) return PartOfContent(units, sourceImmutable: true, sourceVar: null, start, count, returns, instruction, state, ref place);
+            if (start is not null) return PartOfContent(units, sourceImmutable: true, source: null, start, count, returns, instruction, state, ref place);
             MakeImmutableSpan(units, returns, instruction, state);
             return true;
         }
@@ -535,7 +536,7 @@ internal sealed partial class MethodTranslator
         {
             ModelValue? count = types.Length == 3 ? PopNumber(state, instruction) : null, start = types.Length >= 2 ? PopNumber(state, instruction) : null;
             ModelValue units = _values.Units(PopText(state, instruction));
-            if (start is not null) return PartOfContent(units, sourceImmutable: true, sourceVar: null, start, count, returns, instruction, state, ref place);
+            if (start is not null) return PartOfContent(units, sourceImmutable: true, source: null, start, count, returns, instruction, state, ref place);
             MakeImmutableSpan(units, returns, instruction, state);
             return true;
         }

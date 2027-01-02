@@ -90,9 +90,17 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>A step that calls a method of .NET with such a model, and what it returns.</summary>
-    private ModelValue Search(CilMethod search, ModelValue[] arguments, CilInstruction instruction, ref StepPlace place)
+    /// <param name="search">The method.</param>
+    /// <param name="arguments">What is in its arguments.</param>
+    /// <param name="instruction">The call.</param>
+    /// <param name="place">Where the step goes.</param>
+    /// <param name="state">What the variables and the stack hold. It is needed when the model is right under conditions only, as the next one.</param>
+    /// <param name="places">The arguments themselves, for those that the code of this method has somewhere, and null for what only this call has: what is in a text, or a new array.</param>
+    private ModelValue Search(CilMethod search, ModelValue[] arguments, CilInstruction instruction, ref StepPlace place, CodeState? state = null, ModelValue?[]? places = null)
     {
         MethodModel model = ModelOfOneThatKeepsNothing(search, instruction);
+        if (state is not null && places is not null) TakeConditionsOf(search, model, places, state, instruction);
+        else if (model.Apart.Count > 0 || model.SteadyInterfaces.Count > 0 || model.NeedsUsualKeys) throw Refuse(OnePlace, instruction);
         if (_handled.Count > 0) RequireNothingCaught(ThrownBy(model), instruction);
         if (_handled.Count > 0) RequireRoom(model, instruction);
         _callIsHarmless = !HasEffect(model);

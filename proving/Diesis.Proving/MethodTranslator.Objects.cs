@@ -70,6 +70,7 @@ internal sealed partial class MethodTranslator
             {
                 _boxOf.Add(content, box = _values.Variable(ModelType.Opaque, null));
                 _boxed.Add(box, (content, known));
+                _boxFrom.Add(box, number);
             }
             content = box;
         }

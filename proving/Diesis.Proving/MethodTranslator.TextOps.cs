@@ -865,7 +865,8 @@ internal sealed partial class MethodTranslator
 
     // ---- caller-side dispatch (CallOfText / CallOfMemoryExtensions / CallOfPath) ----------
 
-    private ModelValue? InvokeDirectModel(CilMethod target, ModelValue[] args, CilInstruction instruction, ref StepPlace? place) => place is null ? null : Search(target, args, instruction, ref place);
+    private ModelValue? InvokeDirectModel(CilMethod target, ModelValue[] args, CilInstruction instruction, ref StepPlace? place, CodeState? state = null, ModelValue?[]? places = null)
+        => place is null ? null : Search(target, args, instruction, ref place, state, places);
 
     private void PushSlicedSpanResult(ModelValue source, ModelValue array, CilType returnType, CilInstruction instruction, CodeState state)
     {
@@ -881,6 +882,7 @@ internal sealed partial class MethodTranslator
         {
             _partsOf.Add(array.Type);
             if (source.Place is { } sp) _slicedFrom.Add(sp.Variable);
+            NoteCopyOfPart(sliceVar, source.Place, state, instruction);
         }
     }
 

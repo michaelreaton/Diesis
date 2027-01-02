@@ -462,7 +462,8 @@ internal sealed partial class MethodTranslator
         }
 
         RequireUnchangedParts();
-        RequireNewObjects();
+        RequireAllApart();
+        RequireChangesKnown();
         RequireWrittenBefore();
         ThereWhen? resultThere = ResultThere();
         ThereWhen asked = RequireAnswers();
@@ -717,7 +718,7 @@ internal sealed partial class MethodTranslator
         }
 
         _writtenPlaces = FindWrittenPlaces();
-        bool[] changed = [.. all.Select(r => !r.IsElement && _parameters[r.Parameter].IsPlace && (_parameters[r.Parameter].IsOnlyWritten || _writtenPlaces.Any(w => w.Is(r.Parameter, r.Path))))];
+        bool[] changed = [.. all.Select(r => !r.IsElement && (_parameters[r.Parameter] is { IsPlace: true, IsOnlyWritten: true } || _writtenPlaces.Any(w => w.Is(r.Parameter, r.Path))))];
         for (int i = 0; i < all.Count; i++)
         {
             for (int j = i + 1; j < all.Count; j++)
@@ -849,72 +850,6 @@ internal sealed partial class MethodTranslator
             : model.NeedsUsualKeys ? OwnComparer
             : BigIntegerMayExceedLimit;
 
-    /// <summary>Looks at a call of a method whose model is right for different places only. What this method cannot know itself, its own callers have to see.</summary>
-    private void RequireApart(CilMethod? callee, PlacesApart asked, ModelValue?[] given, CodeState state, CilInstruction instruction)
-    {
-        // Nobody has a struct that is being made, and null is no place.
-        if (given[asked.First] is not { } one || given[asked.Second] is not { } other || IsNoObjectOfType(one) || IsNoObjectOfType(other)) return;
-        // No reference leads to a struct that was put into an object here. When the object was given to this method, what the other one leads to was given, too, or nobody has both: `RequirePlacesApart` asks for each place that is
-        // written, also by a call, and each such object.
-        if (callee is not null && (IsBox(callee.Parameters[asked.First]) || IsBox(callee.Parameters[asked.Second]))) return;
-        ModelPlace a = Below(one, PathOf(asked.First, asked.FirstPath)), b = Below(other, PathOf(asked.Second, asked.SecondPath));
-        if (AreApartInOne(a, b)) return;
-        // Any two other parts of one array can have an element in common.
-        (a, b) = (a.Shown, b.Shown);
-        if (IsOutOfAContainer(a, state) is var isOutA && IsOutOfAContainer(b, state) is var isOutB && (isOutA || isOutB))
-        {
-            RequireApartInContainers(a, isOutA, b, isOutB, state, instruction);
-            return;
-        }
-        if (a.Variable == b.Variable)
-        {
-            // Two fields of an object that was made here never have the same thing: a field is only given what nobody else has.
-            int same = 0;
-            while (same < a.Path.Length && same < b.Path.Length && a.Path[same] == b.Path[same]) same++;
-            bool isWithin = same == a.Path.Length || same == b.Path.Length;
-            // An object and one in a field of it are two when they were made here. When they were given, they can be one, and the callers have to say that they are not.
-            if (isWithin && (a.Path.Length == b.Path.Length || !IsObjectAt(a, state) || !IsObjectAt(b, state))) throw Refuse(OnePlace, instruction);
-            if (!isWithin && (a.Path[same].Index is not null || b.Path[same].Index is not null)) throw Refuse(OnePlace, instruction);
-            // Two fields are two places. Only what they refer to can be one thing.
-            if (!isWithin && HasItsOwnPlace(a, same) && HasItsOwnPlace(b, same)) return;
-        }
-        if (_aside.Contains(a.Variable) || _aside.Contains(b.Variable)) throw Refuse(OnePlace, instruction);
-        // What a variable has, and what was made here, nobody can have brought along.
-        if (ParameterOf(a) is not { } first || ParameterOf(b) is not { } second) return;
-        if (a.Path.Concat(b.Path).Any(static s => s.Index is not null)) throw Refuse(OnePlace, instruction);
-        _apart.Add(new PlacesApart(first, FieldsOf(first, a), second, FieldsOf(second, b)));
-
-        // The path to what is there begins behind the question whether it is null.
-        ImmutableArray<int> FieldsOf(int parameter, ModelPlace place) => [.. place.Path.Skip(PathToContent(parameter).Length).Select(static s => s.Field)];
-
-        ImmutableArray<int> PathOf(int parameter, ImmutableArray<int> path)
-            => given[parameter]!.Place is { } place && state.Variable(place.Variable) is { } whole && _values.At(whole, place.Path.AsSpan()).Type.IsOptional ? path.Insert(0, 0) : path;
-
-        ModelPlace Below(ModelValue whole, ImmutableArray<int> path)
-        {
-            ModelPlace place = PlaceOf(whole, instruction);
-            foreach (int field in path)
-            {
-                // Only damaged code hands over an object that does not have the fields of the parameter's type.
-                if (TypeIn(place, state) is { IsOptional: false } type && field >= type.Parts.Count) throw Refuse("a value of another type than its place", instruction);
-                place = place.Below(field);
-            }
-            return place;
-        }
-
-        // Whether a value stands in the fields themselves, from one of them on, and has no reference in it.
-        bool HasItsOwnPlace(ModelPlace place, int from)
-        {
-            for (int i = from + 1; i <= place.Path.Length; i++)
-                if (TypeAt(_values.Address(place with { Path = place.Path[..i] }), instruction).IsReference) return false;
-            return !TypeOf(TypeAt(_values.Address(place), instruction), instruction).HasReferences;
-        }
-
-        // A struct that is handed over is a copy, but an array in it is not.
-        int? ParameterOf(ModelPlace place) => place.Variable < _parameters.Count ? place.Path.IsEmpty ? null : place.Variable
-            : place.Variable - _parameters.Count - _localTypes.Length is >= 0 and int number && number < _parameters.Count ? number : null;
-    }
-
     // ---- arrays and objects ---------------------------------------------------------------
 
     /// <summary>The number of the place for what an instruction makes.</summary>
@@ -1005,6 +940,7 @@ internal sealed partial class MethodTranslator
     {
         if (EnumeratorsOf(state).Any(e => ListOf(e).IsIn(from))) throw Refuse("a list that is given away while a loop goes through it");
         _leftHere.Add(from.Variable);
+        _hasMovedAPart |= _copiesOfParts.Any(c => c.Copy.Variable == from.Variable);
         for (int i = 0; i < state.Arguments.Length; i++) state.Arguments[i] = Moved(state.Arguments[i]);
         for (int i = 0; i < state.Locals.Length; i++) state.Locals[i] = Moved(state.Locals[i]);
         for (int i = 0; i < state.Stack.Count; i++) state.Stack[i] = Moved(state.Stack[i])!;
@@ -1501,6 +1437,7 @@ internal sealed partial class MethodTranslator
             if (content.IsLiteral || content.Operation is ModelOperation.True or ModelOperation.False) return box;
             ModelValue inside = _values.Variable(ModelType.Opaque, null);
             _boxed.Add(inside, (ValueInRound(content, number), type));
+            if (_boxFrom.TryGetValue(box, out int? from)) _boxFrom.Add(inside, from);
             return inside;
         }
 
@@ -2924,9 +2861,7 @@ internal sealed partial class MethodTranslator
         if (model.GivesOwn && (model.GivesBack is not { } own || (given[own.Parameter] is { } from && from != _null && from.Place is null))) throw Refuse("a result that the caller may have already", instruction);
         RequireNotGivenAwayUnfinished(callee, model, given, state, instruction);
         _callIsHarmless = !HasEffect(model, isNew);
-        foreach (PlacesApart asked in model.Apart) RequireApart(callee, asked, given, state, instruction);
-        _restsOnInterfaces |= model.SteadyInterfaces.Count > 0;
-        AskKeysOf(model, given);
+        TakeConditionsOf(callee, model, given, state, instruction);
         bool isObject = isNew && !CodeTypes.IsStruct(callee.Assembly, callee.DeclaringType);
         if (isObject)
         {
