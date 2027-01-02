@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Diesis.Samples;
@@ -40,6 +41,128 @@ public class RepeatsFiveTimesException(string text) : RepeatsFourTimesException(
 
 /// <inheritdoc />
 public class RepeatsSixTimesException(string text) : RepeatsFiveTimesException($"{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}{text}");
+
+/// <summary>Texts of 2,048 characters that stand in the code.</summary>
+internal static class LongLines
+{
+    private const string Of256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    public const string Small = Of256 + Of256 + Of256 + Of256 + Of256 + Of256 + Of256 + Of256;
+    public const string Other = "x" + Small;
+    public static readonly string Kept = Small;
+    public static readonly string Short = "few";
+}
+
+/// <summary>Three that can be set together, with about 1,100 characters in all.</summary>
+[Flags]
+internal enum LongNames
+{
+    OneAndSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReads = 1,
+    TwoAndSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReads = 2,
+    FourAndSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReadsSomeMoreWordsThatNobodyReads = 4,
+}
+
+/// <summary>An exception that repeats a text 1,024 times, which a static field has.</summary>
+public class RepeatsAKeptTextException : Exception
+{
+    /// <summary>Makes one.</summary>
+    public RepeatsAKeptTextException() : base("x")
+    {
+        string line = LongLines.Kept;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        Line = line + line + line + line;
+    }
+
+    /// <summary>The text.</summary>
+    public string Line { get; }
+}
+
+/// <summary>The same with a text out of a field that it has just written.</summary>
+public class RepeatsItsFieldException : Exception
+{
+    private readonly string line;
+
+    /// <summary>Makes one.</summary>
+    public RepeatsItsFieldException() : base("x")
+    {
+        line = LongLines.Small;
+        string all = line;
+        all = all + all + all + all;
+        all = all + all + all + all;
+        all = all + all + all + all;
+        all = all + all + all + all;
+        line = all + all + all + all;
+    }
+
+    /// <summary>The text.</summary>
+    public string Line => line;
+}
+
+/// <summary>The same with one of two texts.</summary>
+public class RepeatsOneOfTwoException : Exception
+{
+    /// <summary>Makes one.</summary>
+    public RepeatsOneOfTwoException(bool isSmall) : base("x")
+    {
+        string line = isSmall ? LongLines.Small : LongLines.Other;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        Line = line + line + line + line;
+    }
+
+    /// <summary>The text.</summary>
+    public string Line { get; }
+}
+
+/// <summary>The same with a text that one constructor gives to another.</summary>
+public class RepeatsWhatItIsGivenException : Exception
+{
+    /// <summary>Makes one.</summary>
+    public RepeatsWhatItIsGivenException() : this(LongLines.Small) { }
+
+    private RepeatsWhatItIsGivenException(string line) : base("x")
+    {
+        string all = line + line + line + line;
+        all = all + all + all + all;
+        all = all + all + all + all;
+        all = all + all + all + all;
+        Line = all + all + all + all;
+    }
+
+    /// <summary>The text.</summary>
+    public string Line { get; }
+}
+
+/// <summary>An exception that puts half a million characters into an interpolated text three times, and never asks for it.</summary>
+public class NeverFinishesException : Exception
+{
+    /// <summary>Makes one.</summary>
+    public NeverFinishesException() : base("x")
+    {
+        string line = LongLines.Small;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        line = line + line + line + line;
+        var text = new DefaultInterpolatedStringHandler(0, 0);
+        text.AppendFormatted(line);
+        text.AppendFormatted(line);
+        text.AppendFormatted(line);
+    }
+}
+
+/// <summary>An exception with short texts from everywhere: a static field, one of two, and one that is given to another constructor.</summary>
+public class SaysShortThingsException : Exception
+{
+    /// <summary>Makes one.</summary>
+    public SaysShortThingsException(bool isOpen) : this(isOpen ? "open" : "closed", 5) { }
+
+    private SaysShortThingsException(string state, int row) : base(LongLines.Short + state + $" in {row}" + string.Format(CultureInfo.InvariantCulture, " of {0}", row)) { }
+}
 
 /// <summary>A method whose result has no model of its own, since it says something else in each culture.</summary>
 internal static class ShortTexts
@@ -110,6 +233,35 @@ internal static class EndsOfMemory
         catch (Exception) { return -1; }
     }
 
+    public static int TakesMorePartsOfASum(string a, string b)
+    {
+        string both = a + b + "x";
+        try { return both.Remove(0, 1).Length + both.ToCharArray().Length + both.AsSpan(1).ToArray().Length + both.Order().ToArray().Length; }
+        catch (Exception) { return -1; }
+    }
+
+    public static int CopiesAndSortsAList(int a, int by)
+    {
+        var list = new List<int>();
+        for (int i = 0; i < (a & 15); i++) list.Add(a - i);
+        list.Add(3);
+        try
+        {
+            list.Sort();
+            list.Reverse();
+            return list.ToArray().Length / by;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    public static int TakesTheBytesOf(int a, int by)
+    {
+        BigInteger number = a;
+        number *= number;
+        try { return number.ToByteArray().Length / by; }
+        catch (Exception) { return -1; }
+    }
+
     public static int TakesASpanOfIt(string a, int by)
     {
         try { return a.AsSpan().ToString().Length / by; }
@@ -154,6 +306,43 @@ internal static class EndsOfMemory
             var list = new List<int> { a, 5 };
             list.Add(by);
             return list[0] / list[2];
+        }
+        catch (Exception) { return -1; }
+    }
+
+    public static int MakesSmallDictionaries(int key, int by)
+    {
+        try
+        {
+            var names = new Dictionary<string, int>(4, StringComparer.Ordinal);
+            var numbers = new Dictionary<int, int>(4, null) { [key] = by };
+            return (names.ContainsKey("a") ? 1 : 2) / numbers[key];
+        }
+        catch (Exception) { return -1; }
+    }
+
+    public static int MakesAListOfASize(int a, int by)
+    {
+        try { return new List<int>(8) { a }[0] / by; }
+        catch (Exception) { return -1; }
+    }
+
+    public static int MakesAListOfAnySize(int size, int by)
+    {
+        try { return new List<int>(size).Count / by; }
+        catch (DivideByZeroException) { return -1; }
+    }
+
+    public static int SortsAndTurns(int a, int by)
+    {
+        try
+        {
+            var list = new List<int> { a, by, 3 };
+            list.Sort();
+            list.Reverse();
+            list[0] = 7;
+            list.Clear();
+            return list.Count / by;
         }
         catch (Exception) { return -1; }
     }
@@ -237,6 +426,44 @@ internal static class EndsOfMemory
         catch (Exception) { return 2; }
     }
 
+    public static int SaysADay(int row)
+    {
+        var day = (DayOfWeek)row;
+        try { throw new ArgumentException($"closed on {day}, {day,12} and " + day); }
+        catch (ArgumentException) { return 1; }
+        catch (Exception) { return 2; }
+    }
+
+    public static int SaysAPrice(int cents)
+    {
+        double price = cents / 100.0;
+        decimal exact = cents;
+        try { throw new ArgumentException($"{price:N2} or {exact:C}, " + price.ToString("E5", CultureInfo.InvariantCulture)); }
+        catch (ArgumentException) { return 1; }
+        catch (Exception) { return 2; }
+    }
+
+    public static int SaysItInAFormat(int row)
+    {
+        try { throw new ArgumentException(string.Format(CultureInfo.InvariantCulture, "row {0} of {1}, {0,8}", row, row > 5)); }
+        catch (ArgumentException) { return 1; }
+        catch (Exception) { return 2; }
+    }
+
+    public static int SaysWhatIsInAFile(int row)
+    {
+        try { if (row < 0) throw new ArgumentException(InternalThrowResources.NegativeValue); return 0; }
+        catch (ArgumentException) { return 1; }
+        catch (Exception) { return 2; }
+    }
+
+    public static int ThrowsWithShortTexts(bool isOpen)
+    {
+        try { throw new SaysShortThingsException(isOpen); }
+        catch (SaysShortThingsException) { return 1; }
+        catch (Exception) { return 2; }
+    }
+
     /// <summary>Here .NET can reach a limit, and the method goes on.</summary>
     public static class Refused
     {
@@ -250,6 +477,7 @@ internal static class EndsOfMemory
         private static int[] Zeros(int count) => new int[count];
         private static int LengthOfZeros(int count) => new int[count].Length;
         private static void AddTo(List<int> list) => list.Add(1);
+        private static Dictionary<string, int> OfASize(int count) => new(count, StringComparer.Ordinal);
         private static int LongerOnes(string[] names, string more) => names.Select(n => n + more).Count();
 
         // Each of these has the text of the one before five times. The last one is longer than .NET allows.
@@ -270,6 +498,7 @@ internal static class EndsOfMemory
 
         // It makes only short ones, and what it gives back can be long.
         private static string NameOrRow(string name, int row) => row > 5 ? name : $"{row}";
+        private static string RowOrName(string name, int row) => row > 5 ? $"{row}" : name;
 
         private static void CheckWithAFormat(string name) { if (name.Length > 3) throw new ArgumentException(string.Format(CultureInfo.InvariantCulture, "long {0}", name)); }
 
@@ -310,10 +539,13 @@ internal static class EndsOfMemory
         public static int SaysFive(string name, int row) { try { throw new ArgumentException("row " + name + " of " + row + " here"); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
         public static int SaysWhatIsGivenBack(string name) { try { throw new ArgumentException(Named(name)); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
         public static int SaysWhatItWasGiven(string name, int row) { try { throw new ArgumentException("row " + NameOrRow(name, row)); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
+        public static int SaysWhatItWasGivenToo(string name, int row) { try { throw new ArgumentException("row " + RowOrName(name, row)); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
         public static int ThrowsWhatIsGivenBack(string name) { try { throw Made(name); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
         public static int ThrowsWithAName(string name) { try { throw new NoNameException(name); } catch (NoNameException) { return 1; } catch (Exception) { return 2; } }
         public static int ChecksWithAFormat(string name) { try { CheckWithAFormat(name); return 0; } catch (OutOfMemoryException) { return 2; } }
         public static int Checks(string name) { try { Check(name); return 0; } catch (OutOfMemoryException) { return 2; } }
+
+        public static int SaysMoreThanIsInAFile(int row) { try { if (row < 0) throw new ArgumentException(InternalThrowResources.NegativeValue + "!"); return 0; } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
 
         public static int SaysWhatBeganBefore(int rows)
         {
@@ -402,7 +634,75 @@ internal static class EndsOfMemory
         public static int SaysWhatOthersRepeat(int row) { try { throw new ArgumentException(T13(row)); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
         public static int ThrowsWhatRepeats(int row) { try { throw new RepeatsSixTimesException(row > 5 ? "many" : "few"); } catch (RepeatsOnceException) { return 1; } catch (Exception) { return 2; } }
 
+        // .NET allows a text of two million characters. Diesis does not count so far: what is not short has no model here.
+        public static int ThrowsWithAKeptText() { try { throw new RepeatsAKeptTextException(); } catch (RepeatsAKeptTextException) { return 1; } catch (Exception) { return 2; } }
+        public static int ThrowsWithItsField() { try { throw new RepeatsItsFieldException(); } catch (RepeatsItsFieldException) { return 1; } catch (Exception) { return 2; } }
+        public static int ThrowsWithOneOfTwo(bool isSmall) { try { throw new RepeatsOneOfTwoException(isSmall); } catch (RepeatsOneOfTwoException) { return 1; } catch (Exception) { return 2; } }
+        public static int ThrowsWithWhatItIsGiven() { try { throw new RepeatsWhatItIsGivenException(); } catch (RepeatsWhatItIsGivenException) { return 1; } catch (Exception) { return 2; } }
+        public static int ThrowsWithoutAnEnd() { try { throw new NeverFinishesException(); } catch (NeverFinishesException) { return 1; } catch (Exception) { return 2; } }
+        public static int SaysLongNames(int which) { string text = $"{(LongNames)which}"; try { text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; throw new ArgumentException(text + text); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
+        public static int SaysAFormatAgainAndAgain(int row) { try { string text = string.Format(CultureInfo.InvariantCulture, "{0}{0}{0}{0}", row); text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; throw new ArgumentException(text); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
+        public static int SaysTheLongerFirst(int row) { string text = $"{row}", many = string.Concat(text, text, text, text) + text + text + text; try { text = row > 5 ? many : text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; throw new ArgumentException(text + text); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
+        public static int SaysTheLongerLast(int row) { string text = $"{row}", many = string.Concat(text, text, text, text) + text + text + text; try { text = row > 5 ? text : many; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; text = text + text + text + text; throw new ArgumentException(text + text); } catch (ArgumentException) { return 1; } catch (Exception) { return 2; } }
+
+        // Each way divides, so that they meet in a step of their own.
+        public static int DividesWithTheLongerFirst(int row)
+        {
+            string text = $"{row}", many = string.Concat(text, text, text, text) + text + text + text;
+            try
+            {
+                int parts;
+                if (row > 5)
+                {
+                    text = many;
+                    parts = 100 / row;
+                }
+                else
+                {
+                    parts = 100 / (row - 6);
+                }
+                text = text + text + text + text;
+                text = text + text + text + text;
+                text = text + text + text + text;
+                if (parts > 7) throw new ArgumentException(text + text);
+                return parts;
+            }
+            catch (ArgumentException) { return 1; }
+            catch (Exception) { return 2; }
+        }
+
+        public static int DividesWithTheLongerLast(int row)
+        {
+            string text = $"{row}", many = string.Concat(text, text, text, text) + text + text + text;
+            try
+            {
+                int parts;
+                if (row > 5)
+                {
+                    parts = 100 / row;
+                }
+                else
+                {
+                    text = many;
+                    parts = 100 / (row - 6);
+                }
+                text = text + text + text + text;
+                text = text + text + text + text;
+                text = text + text + text + text;
+                if (parts > 7) throw new ArgumentException(text + text);
+                return parts;
+            }
+            catch (ArgumentException) { return 1; }
+            catch (Exception) { return 2; }
+        }
+
         // Arrays and lists have such a limit, too.
+        public static int MakesZeros(int count) { try { return new int[count].Length; } catch (OutOfMemoryException) { return -1; } }
+        public static int MakesAList(int count) { try { return new List<int>(count).Count; } catch (OutOfMemoryException) { return -1; } }
+        public static int MakesADictionary(int count) { try { return new Dictionary<int, int>(count).ContainsKey(0) ? 1 : 0; } catch (OutOfMemoryException) { return -1; } }
+        public static int MakesADictionaryOfTexts(int count) { try { return new Dictionary<string, int>(count, StringComparer.Ordinal).ContainsKey("a") ? 1 : 0; } catch (Exception) { return -1; } }
+        public static int MakesADictionaryWithNull(int count) { try { return new Dictionary<int, int>(count, null).ContainsKey(0) ? 1 : 0; } catch (OutOfMemoryException) { return -1; } }
+        public static int CallsForADictionary(int count) { try { return OfASize(count).ContainsKey("a") ? 1 : 0; } catch (OutOfMemoryException) { return -1; } }
         public static int CallsForZeros(int count) { try { return Zeros(count).Length; } catch (OutOfMemoryException) { return -1; } }
         public static int CallsForTheLengthOfZeros(int count) { try { return LengthOfZeros(count); } catch (OutOfMemoryException) { return -1; } }
         public static int Adds(List<int> list) { try { list.Add(1); return 0; } catch (OutOfMemoryException) { return -1; } }

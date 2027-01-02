@@ -133,15 +133,20 @@ internal sealed partial class MethodTranslator
         switch (types)
         {
             case []:
+                NeedsNoRoom();
                 break;
             case [var only] when only.Is(PrimitiveTypeCode.Int32):
                 ModelValue capacity = PopNumber(state, instruction);
+                // .NET takes room for as many at once.
+                RequireRoom(IsShort(capacity), AnyLength, instruction);
                 if (!(capacity.IsLiteral && capacity.Literal <= int.MaxValue)
                     && !Fails(_values.Compare(ModelOperation.SignedLess, capacity, _values.Literal(32, 0)), "System.ArgumentOutOfRangeException", ref place)) return false;
                 break;
             case [var only] when listed is not null && CodeTypes.ElementOfList(only) is not null:
                 content = Read(state, Pop(state, instruction), instruction);
                 if (content.Type.Element != element) throw Refuse("a value of another type than its place", instruction);
+                // It gets as long as the other one.
+                NeedsNoRoom();
                 break;
             default:
                 throw Refuse($"the method {constructor.Display}", instruction);
@@ -150,6 +155,14 @@ internal sealed partial class MethodTranslator
         // One with another comparer got no further than the choices above.
         if (listed is null) _withUsualKeys.Add(PlaceMadeAt(instruction));
         return true;
+    }
+
+    /// <summary>A list or dictionary gets another content. It is asked whether there is room, unless whoever changes it says that it gets no longer.</summary>
+    private void Change(CodeState state, ModelValue list, ModelValue content, CilInstruction instruction, bool isNoLonger = false)
+    {
+        if (isNoLonger) NeedsNoRoom();
+        else RequireRoomForMore(content, instruction);
+        Write(state, list, content, instruction);
     }
 
     /// <summary>A call of a method of a list or of an enumerator. Null when it is of something else.</summary>
@@ -198,7 +211,7 @@ internal sealed partial class MethodTranslator
                 ModelValue index = PopNumber(state, instruction);
                 Pop(state, instruction);
                 if (!Fails(_values.Not(_values.InRange(index, content)), outside, ref place)) return false;
-                Write(state, list, _values.SetElement(content, index, value), instruction);
+                Change(state, list, _values.SetElement(content, index, value), instruction, isNoLonger: true);
                 return true;
             }
             case "Add":
@@ -206,9 +219,7 @@ internal sealed partial class MethodTranslator
                 ModelValue value = Pop(state, instruction);
                 value = element.IsReference ? GiveAway(value, element, instruction, state) : NarrowTo(value);
                 Pop(state, instruction);
-                content = _values.Push(content, value);
-                RequireRoomForMore(content, instruction);
-                Write(state, list, content, instruction);
+                Change(state, list, _values.Push(content, value), instruction);
                 return true;
             }
             case "AddRange" when callee.Signature.ParameterTypes is [var only] && CodeTypes.ElementOfList(only) is not null:
@@ -218,27 +229,25 @@ internal sealed partial class MethodTranslator
                 if (others.Type != content.Type) throw Refuse("a value of another type than its place", instruction);
                 if (element.IsReference || element.HasReferences) throw Refuse("an array or object that others have in a list or dictionary", instruction);
                 Pop(state, instruction);
-                content = _values.Append(content, others);
-                RequireRoomForMore(content, instruction);
-                Write(state, list, content, instruction);
+                Change(state, list, _values.Append(content, others), instruction);
                 return true;
             }
             case "Sort" when count == 0 && element.IsFloating:
                 Pop(state, instruction);
-                Write(state, list, _values.Calculate(RealFunction.Of(element, "sort"), content), instruction);
+                Change(state, list, _values.Calculate(RealFunction.Of(element, "sort"), content), instruction, isNoLonger: true);
                 return true;
             case "Sort" when count == 0 && OrderOf(listed) is { } order and not (KeyOrder.Double or KeyOrder.Single or KeyOrder.Decimal):
                 Pop(state, instruction);
-                Write(state, list, _values.Sort(order, false, content, content), instruction);
+                Change(state, list, _values.Sort(order, false, content, content), instruction, isNoLonger: true);
                 return true;
             case "Clear":
                 Pop(state, instruction);
-                Write(state, list, _values.EmptyArray(element), instruction);
+                Change(state, list, _values.EmptyArray(element), instruction, isNoLonger: true);
                 return true;
             case "Reverse" when count == 0:
                 if (element.IsReference || element.HasReferences) throw Refuse("a change in a list of objects that can change", instruction);
                 Pop(state, instruction);
-                Write(state, list, _values.Reverse(content), instruction);
+                Change(state, list, _values.Reverse(content), instruction, isNoLonger: true);
                 return true;
             case "IndexOf" or "LastIndexOf" or "Contains" when count == 1:
             {
@@ -250,6 +259,7 @@ internal sealed partial class MethodTranslator
                 return true;
             }
             case "ToArray":
+                NeedsNoRoom();
                 Pop(state, instruction);
                 Make(content, callee.Signature.ReturnType, instruction, state);
                 NoteExactType(state);
@@ -524,9 +534,7 @@ internal sealed partial class MethodTranslator
         void Put()
         {
             if (value!.Type != kept) throw Refuse("a value of another type than its place", instruction);
-            content = _values.Push(content, _values.Tuple([key, value])!);
-            RequireRoomForMore(content, instruction);
-            Write(state, dictionary, content, instruction);
+            Change(state, dictionary, _values.Push(content, _values.Tuple([key, value])!), instruction);
         }
 
         // Lean has no text with half of a letter.

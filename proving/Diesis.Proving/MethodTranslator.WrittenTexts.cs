@@ -62,12 +62,11 @@ internal sealed partial class MethodTranslator
                 state.Written = state.Written.SetItem(variable, 0);
                 break;
             case "ToStringAndClear":
-                Finish(state, variable, instruction);
-                Push(state, _opaque);
+                Push(state, Finish(state, variable, instruction));
                 break;
             default:
                 // A text can have a width, too.
-                AddTo(state, variable, MostOfPart(given[0]) + (callee.Name == "AppendLiteral" ? 0 : MostOfNumber), instruction);
+                AddTo(state, variable, callee.Name == "AppendLiteral" ? MostOfPart(given[0]) : MostOfPart(given[0], callee.TypeArguments is [var written] ? written : types[0]) + MostFormatAlignment, instruction);
                 break;
         }
         return true;
@@ -80,7 +79,8 @@ internal sealed partial class MethodTranslator
         CilType[] types = [.. constructor.Signature.ParameterTypes];
         if (!IsStartOfInterpolation(types, [.. state.Stack.TakeLast(types.Length)])) throw Refuse($"the method {constructor.Display}", instruction);
         foreach (CilType _ in types) Pop(state, instruction);
-        Push(state, _opaque);
+        Push(state, _unknown.OfAnyLength());
+        NeedsNoRoom();
         return true;
     }
 
@@ -101,8 +101,7 @@ internal sealed partial class MethodTranslator
             || provider.Text != FormatProvider || text.Element?.Text != Interpolation) return false;
         int variable = RequireInterpolation(Pop(state, instruction), instruction);
         if (!IsCulture(Pop(state, instruction))) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
-        Finish(state, variable, instruction);
-        Push(state, _opaque);
+        Push(state, Finish(state, variable, instruction));
         return true;
     }
 
@@ -121,8 +120,8 @@ internal sealed partial class MethodTranslator
     /// <summary>The new arrays that only hold the parts of one text until <c>string.Concat</c> puts them together, by the number of their place.</summary>
     private readonly HashSet<int> _arraysOfParts = [];
 
-    /// <summary>Those among them in which nothing is known of a part.</summary>
-    private readonly HashSet<int> _unknownParts = [];
+    /// <summary>Those among them in which nothing is known of a part, and how many characters the longest of these has at most.</summary>
+    private readonly Dictionary<int, int> _unknownParts = [];
 
     /// <summary>
     /// Finds the arrays that the compiler makes for <c>a + b + c + d + e</c>. Nobody else ever sees one: it stays on the stack, its elements are stored, and the next instruction that takes it is the call of
@@ -173,7 +172,7 @@ internal sealed partial class MethodTranslator
         ModelValue whole = array;
         while (whole.Operation == ModelOperation.SetElement) whole = whole.Arguments[0];
         if (whole.Operation != ModelOperation.NewArray || !whole.Arguments[0].IsLiteral || state.Stack[^1].Literal >= whole.Arguments[0].Literal) return false;
-        if (IsAnyText(value)) _unknownParts.Add(place.Variable);
+        if (_unknown.MostOf(value) is { } most) _unknownParts[place.Variable] = Math.Max(most, _unknownParts.GetValueOrDefault(place.Variable));
         ModelValue part = IsAnyText(value) ? _values.Characters("") : OrNull(value);
         if (!IsCharacters(part)) return false;
         state.Variable(place.Variable) = _values.SetElement(array, state.Stack[^1], part);
@@ -190,11 +189,10 @@ internal sealed partial class MethodTranslator
         for (; array.Operation == ModelOperation.SetElement; array = array.Arguments[0])
             if (!array.Arguments[1].IsLiteral || !stored.TryAdd(array.Arguments[1].Literal, array.Arguments[2])) throw Refuse("a text of parts that are not stored one by one", instruction);
         if (array.Operation != ModelOperation.NewArray) throw Refuse("a text of parts that are not stored one by one", instruction);
-        if (_unknownParts.Contains(place))
+        if (_unknownParts.TryGetValue(place, out int most))
         {
             // Those that are not stored here are the ones of which nothing is known.
-            RequireRoomForUnknown(IsShort(array.Arguments[0]) ? stored.Values.Sum(part => (long)MostOfPart(part)) + ((long)array.Arguments[0].Literal * _mostUnknown) : Long, instruction);
-            return _opaque;
+            return NewUnknownText(IsShort(array.Arguments[0]) ? stored.Values.Sum(part => (long)MostOfPart(part)) + ((long)array.Arguments[0].Literal * most) : Long, instruction);
         }
         ModelValue all = stored.Values.Aggregate(_values.EmptyArray(ModelType.Bits16), (before, part) => _values.Append(before, _values.Units(part)));
         RequireRoomForText(all, instruction);
@@ -209,7 +207,7 @@ internal sealed partial class MethodTranslator
         if (types.Length == 0 && SomeOf(callee.Parameters[0].Type) is var some && !some.SameAs(callee.Parameters[0].Type) && IsWrittenByDotnet(some))
         {
             Pop(state, instruction);
-            Push(state, _opaque);
+            Push(state, _unknown.Of(MostWritten(some)));
             return true;
         }
         if (!Numbers.Contains(callee.TypeName) || types.Length > 2 || state.Stack.Count <= types.Length) return false;
@@ -220,7 +218,7 @@ internal sealed partial class MethodTranslator
             else if (types[i].Text != FormatProvider || !IsCulture(given)) throw Refuse($"the method {callee.Display} with another culture than one of .NET", instruction);
         }
         for (int i = 0; i <= types.Length; i++) Pop(state, instruction);
-        Push(state, _opaque);
+        Push(state, _unknown.Of(MostOfNumber));
         return true;
     }
 
@@ -231,7 +229,7 @@ internal sealed partial class MethodTranslator
         MemberReference member = _assembly.Metadata.GetMemberReference((MemberReferenceHandle)token);
         if (_assembly.Metadata.GetString(member.Name) != "ToString" || member.Parent.Kind == HandleKind.TypeSpecification || _assembly.NameOf(member.Parent) != "System.Object" || !_assembly.IsOfCoreLib(member.Parent)) return false;
         Pop(state, instruction);
-        Push(state, _opaque);
+        Push(state, _unknown.Of(MostWritten(written)));
         return true;
     }
 

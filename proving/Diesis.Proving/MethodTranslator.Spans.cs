@@ -73,6 +73,8 @@ internal sealed partial class MethodTranslator
     /// <summary>Makes a fresh variable holding an immutable backing array (such as characters of a <c>string</c> or constant file data).</summary>
     private void MakeImmutableSpan(ModelValue array, CilType type, CilInstruction instruction, CodeState state)
     {
+        // It shows what is there.
+        NeedsNoRoom();
         Make(array, type, instruction, state);
         _immutableArrays.Add(state.Stack[^1].Place!.Variable);
     }
@@ -139,6 +141,7 @@ internal sealed partial class MethodTranslator
         if (!Fails(outside, "System.ArgumentOutOfRangeException", ref place)) return false;
         if (place is null) return true;
         ModelValue count = length ?? rest;
+        NeedsNoRoom();
         Make(_values.Copy(content, start, _values.NewArray(content.Type.Element!, count), _values.Literal(32, 0), count), type, instruction, state);
         int sliceVar = state.Stack[^1].Place!.Variable;
         _slices.Add(sliceVar);
@@ -346,6 +349,7 @@ internal sealed partial class MethodTranslator
                 return PartOf(Self(), start, count, selfType, instruction, state, ref place);
             }
             case ("ToArray", 0):
+                NeedsNoRoom();
                 Make(Read(state, Self(), instruction), returns, instruction, state);
                 NoteExactType(state);
                 return true;

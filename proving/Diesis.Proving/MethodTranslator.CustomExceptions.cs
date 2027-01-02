@@ -100,59 +100,77 @@ internal sealed partial class MethodTranslator
         TypeDefinition def = constructor.Assembly.Metadata.GetTypeDefinition(constructor.DeclaringType);
         if (def.GetGenericParameters().Count > 0 || HasSerializationParameter(constructor))
             throw Refuse("an exception with a type of its own", instruction);
-        ModelValue[] given = [.. constructor.Signature.ParameterTypes.Select(_ => Pop(state, instruction))];
-        _joinsTexts = false;
-        _writtenInException = 0;
-        _mostInException = given.Aggregate(MostOfNumber, (most, g) => Math.Max(most, g == _null || IsAnyText(g) || IsCharacters(g) || g.Type.IsBits || g.Type.Kind is ModelTypeKind.Real or ModelTypeKind.Exception ? MostOfPart(g) : Long));
-        if (!IsPureExceptionConstructor(constructor, [], 0))
+        CilType[] types = [.. constructor.Signature.ParameterTypes];
+        var given = new int[types.Length];
+        for (int i = types.Length - 1; i >= 0; i--) given[i] = MostOfPart(Pop(state, instruction), types[i]);
+        _mostInException = _writtenInException = 0;
+        if (!IsPureExceptionConstructor(constructor, given, [], 0))
             throw Refuse("an exception with a type of its own", instruction);
-        RequireRoom(!_joinsTexts || _mostInException <= MostInShort, AnyText, instruction);
+        RequireRoom(_mostInException <= MostInShort, AnyText, instruction);
         Push(state, MakeExceptionValue(ReflectedName(constructor.Assembly, constructor.DeclaringType), (constructor.Assembly, constructor.DeclaringType)));
         return true;
     }
 
-    /// <summary>Whether a constructor of an exception that was looked at makes a text of others, as in <c>: Exception("no row " + name)</c>.</summary>
-    private bool _joinsTexts;
-
-    /// <summary>How many characters each finished text in such a constructor has at most, and all together that were put into unfinished ones.</summary>
+    /// <summary>
+    /// How many characters the longest text has at most that the constructors of an exception make, as in <c>: Exception("no row " + name)</c>, and all together that they put into interpolated texts. Each instruction of
+    /// them runs once at most.
+    /// </summary>
     private int _mostInException, _writtenInException;
 
     /// <summary>A constructor of an exception calls a method that gives a text, or adds to one.</summary>
-    private void NoteJoin(CilMethod called, CtorSlot[] given)
+    /// <returns>How many characters that text has at most.</returns>
+    private int MostJoined(CilMethod called, CtorSlot[] given)
     {
-        _joinsTexts |= given.Length > 0;
-        long sum = 0;
-        for (int i = 0; i < given.Length; i++)
+        int[] parts = [.. given.Select((g, i) => g.Kind == CtorSlotKind.InvariantCulture ? 0 : MostOfSlot(g, i == 0 && called.TypeArguments is [var only] ? only : called.Signature.ParameterTypes[i]))];
+        long most = parts.Sum(static p => (long)p);
+        if (called.TypeName == Interpolation)
         {
-            CilType type = i == 0 && called.TypeArguments is [var only] ? only : called.Signature.ParameterTypes[i];
-            sum += given[i] switch
-            {
-                { Kind: CtorSlotKind.Null } => 0,
-                // A format can have several places for what comes behind it.
-                { Kind: CtorSlotKind.Literal, Text: { } text } => text.Length + (called.Name == "Format" ? (long)text.Count(static c => c == '{') * MostOfNumber : 0),
-                { Kind: CtorSlotKind.Number or CtorSlotKind.Boxed } => MostOfNumber,
-                _ when CodeTypes.ElementOfSpan(type) is not null => Long,
-                _ when (type.Kind == CilTypeKind.Primitive && !type.Is(PrimitiveTypeCode.String) && !type.Is(PrimitiveTypeCode.Object)) || type.IsValueType => MostOfNumber,
-                _ => _mostInException,
-            };
+            // An interpolated text that is begun gets a number for its characters, and for its values.
+            most = _writtenInException = (int)Math.Min(Long, _writtenInException + (called.IsConstructor ? 0 : most + (called.Name == "AppendFormatted" ? MostFormatAlignment : 0)));
         }
-        // To an interpolated text it is added, with a width perhaps.
-        if (called.TypeName == Interpolation) sum = _writtenInException = (int)Math.Min(Long, _writtenInException + sum + (given.Length > 0 ? MostOfNumber : 0));
-        if (called.TypeName != Interpolation || called.Name == "ToStringAndClear") _mostInException = (int)Math.Min(Long, Math.Max(_mostInException, sum));
+        else if (called.TypeName == "System.SR")
+        {
+            most = MostOfNumber + (MostPlacesInMessage * most);
+        }
+        else if (called.Name == "Format")
+        {
+            // A format can have several places for what comes behind it, each with a width.
+            most += given.FirstOrDefault(static g => g.Kind == CtorSlotKind.Literal).Text is { } format ? format.Count(static c => c == '{') * (MostFormatAlignment + (long)parts.Max()) : Long;
+        }
+        else if (called.TypeName != "System.String")
+        {
+            // The text of a number.
+            most = Numbers.Contains(called.TypeName) ? MostOfNumber : Long;
+        }
+        int length = (int)Math.Min(Long, most);
+        _mostInException = Math.Max(_mostInException, length);
+        return length;
     }
+
+    /// <summary>How many characters come from a value: as many as somebody had a reason to say, or what .NET writes for a value of its type.</summary>
+    private int MostOfSlot(CtorSlot given, CilType type) => given.Most ?? (given.Boxed is { } boxed ? MostWritten(boxed) : MostWritten(type));
 
     private static bool HasSerializationParameter(CilMethod method)
         => method.Signature.ParameterTypes.Any(static p => p.Text == "System.Runtime.Serialization.SerializationInfo");
 
     private enum CtorSlotKind { Other, This, LocalAddress, Null, Literal, Number, InvariantCulture, Boxed }
 
-    private readonly record struct CtorSlot(CtorSlotKind Kind, string? Text = null, KnownType? Boxed = null, int Number = 0);
+    /// <param name="Kind">What it is.</param>
+    /// <param name="Text">The text that stands in the code.</param>
+    /// <param name="Boxed">The type of a value in an <c>object</c>.</param>
+    /// <param name="Number">The number that stands in the code.</param>
+    /// <param name="Most">How many characters a text has at most, where there is a reason to say so. Without one it can be of any length.</param>
+    private readonly record struct CtorSlot(CtorSlotKind Kind, string? Text = null, KnownType? Boxed = null, int Number = 0, int? Most = null);
 
     /// <summary>
     /// Verifies that a custom exception constructor and every base/chained constructor it invokes are acyclic, non-throwing, free of static-constructor side effects, and mutate only
     /// fields of <c>this</c> or local variables.
     /// </summary>
-    private bool IsPureExceptionConstructor(CilMethod ctor, HashSet<CilMethod> visited, int depth)
+    /// <param name="ctor">The constructor.</param>
+    /// <param name="given">How many characters each argument has at most.</param>
+    /// <param name="visited">Those that are looked at.</param>
+    /// <param name="depth">How many there are above it.</param>
+    private bool IsPureExceptionConstructor(CilMethod ctor, int[] given, HashSet<CilMethod> visited, int depth)
     {
         if (ctor.Assembly.Name == "System.Private.CoreLib" && ctor.TypeName == "System.Exception") return !HasSerializationParameter(ctor);
         if (depth > 8 || !visited.Add(ctor) || ctor.IsOpen || ctor.Address == 0) return false;
@@ -221,10 +239,10 @@ internal sealed partial class MethodTranslator
                     stack.Add(new CtorSlot(CtorSlotKind.This));
                     break;
                 case >= ILOpCode.Ldarg_1 and <= ILOpCode.Ldarg_3:
-                    stack.Add(default);
+                    stack.Add(Argument(ins.Operation - ILOpCode.Ldarg_0));
                     break;
                 case ILOpCode.Ldarg or ILOpCode.Ldarg_s:
-                    stack.Add((int)ins.Operand == 0 ? new CtorSlot(CtorSlotKind.This) : default);
+                    stack.Add((int)ins.Operand == 0 ? new CtorSlot(CtorSlotKind.This) : Argument((int)ins.Operand));
                     break;
                 case >= ILOpCode.Ldloc_0 and <= ILOpCode.Ldloc_3 or ILOpCode.Ldloc or ILOpCode.Ldloc_s:
                 {
@@ -257,14 +275,17 @@ internal sealed partial class MethodTranslator
                     stack.Add(default);
                     break;
                 case ILOpCode.Ldnull:
-                    stack.Add(new CtorSlot(CtorSlotKind.Null));
+                    stack.Add(new CtorSlot(CtorSlotKind.Null, Most: 0));
                     break;
                 case ILOpCode.Ldstr:
-                    stack.Add(new CtorSlot(CtorSlotKind.Literal, ctor.Assembly.Metadata.GetUserString(MetadataTokens.UserStringHandle((int)ins.Operand & 0xffffff))));
+                {
+                    string literal = ctor.Assembly.Metadata.GetUserString(MetadataTokens.UserStringHandle((int)ins.Operand & 0xffffff));
+                    stack.Add(new CtorSlot(CtorSlotKind.Literal, literal, Most: literal.Length));
                     break;
+                }
                 case ILOpCode.Ldsfld:
-                    if (!IsSafeExceptionStaticField(ctor.Assembly, CilStack.TokenOf(ins))) return false;
-                    stack.Add(default);
+                    if (!IsSafeExceptionStaticField(ctor.Assembly, CilStack.TokenOf(ins), out int? length)) return false;
+                    stack.Add(new CtorSlot(CtorSlotKind.Other, Most: length));
                     break;
                 case ILOpCode.Box:
                 {
@@ -354,7 +375,12 @@ internal sealed partial class MethodTranslator
                     if (!OnlyWritesText(called, receiver.Kind == CtorSlotKind.LocalAddress, callArgs)
                         && !TrySafeExceptionCtorCall(ctor, called, receiver, callArgs, ins.Operation == ILOpCode.Callvirt, visited, depth, out returned))
                         return false;
-                    if (!called.IsConstructor && called.TypeName is "System.String" or "System.SR" or Interpolation) NoteJoin(called, callArgs);
+                    bool givesText = !called.IsConstructor && IsString(called.Signature.ReturnType);
+                    if (givesText || called.TypeName == Interpolation)
+                    {
+                        int most = MostJoined(called, callArgs);
+                        if (givesText) returned = returned with { Most = most };
+                    }
                     if (!called.IsConstructor && !called.Signature.ReturnType.Is(PrimitiveTypeCode.Void))
                         stack.Add(returned);
                     break;
@@ -370,6 +396,8 @@ internal sealed partial class MethodTranslator
         }
         return true;
 
+        CtorSlot Argument(int number) => number <= given.Length ? new CtorSlot(CtorSlotKind.Other, Most: given[number - 1] <= MostInShort ? given[number - 1] : null) : default;
+
         bool PushTarget(int target, int fromOffset, List<CtorSlot> stack, CtorSlot[] locals)
             => target > fromOffset && validOffsets.Contains(target) && MergeState(target, stack, locals);
 
@@ -382,11 +410,13 @@ internal sealed partial class MethodTranslator
             }
             if (existing.Stack.Length != stack.Count) return false;
             for (int i = 0; i < existing.Stack.Length; i++)
-                if (existing.Stack[i] != stack[i]) existing.Stack[i] = default;
+                existing.Stack[i] = Meet(existing.Stack[i], stack[i]);
             for (int i = 0; i < existing.Locals.Length; i++)
-                if (existing.Locals[i] != locals[i]) existing.Locals[i] = default;
+                existing.Locals[i] = Meet(existing.Locals[i], locals[i]);
             return true;
         }
+
+        static CtorSlot Meet(CtorSlot a, CtorSlot b) => a == b ? a : new CtorSlot(CtorSlotKind.Other, Most: a.Most is { } x && b.Most is { } y ? Math.Max(x, y) : null);
 
         static bool PopSlots(List<CtorSlot> stack, int count)
         {
@@ -396,16 +426,23 @@ internal sealed partial class MethodTranslator
         }
     }
 
-    private bool IsSafeExceptionStaticField(CodeAssembly from, EntityHandle token)
+    /// <param name="from">Where the field is named.</param>
+    /// <param name="token">Its name there.</param>
+    /// <param name="most">How many characters it has, if it is a text.</param>
+    private bool IsSafeExceptionStaticField(CodeAssembly from, EntityHandle token, out int? most)
     {
+        most = null;
         try
         {
             (CodeAssembly home, FieldDefinitionHandle field) = CodeTypes.FieldOf(from, token);
             FieldDefinition def = home.Metadata.GetFieldDefinition(field);
             if (home.Library.StaticFields.IsEmptyText(home, field))
+            {
+                most = 0;
                 return true;
+            }
             if ((def.Attributes & FieldAttributes.InitOnly) == 0) return false;
-            home.Library.StaticFields.ValueOf(home, field, _method, _models);
+            if (home.Library.StaticFields.ValueOf(home, field, _method, _models).Value is var value && IsCharacters(value) && HasFew(value)) most = MostOf(value);
             return true;
         }
         catch (NotModeledException)
@@ -422,7 +459,7 @@ internal sealed partial class MethodTranslator
         if (called.IsConstructor)
         {
             if (receiver.Kind == CtorSlotKind.This && IsExceptionType(called.Assembly, called.DeclaringType) && !HasSerializationParameter(called))
-                return IsPureExceptionConstructor(called, visited, depth + 1);
+                return IsPureExceptionConstructor(called, [.. callArgs.Select((a, i) => MostOfSlot(a, called.Signature.ParameterTypes[i]))], visited, depth + 1);
             if (receiver.Kind == CtorSlotKind.LocalAddress && called.Assembly.Name == "System.Private.CoreLib" && called.TypeName.StartsWith("System.Nullable<", StringComparison.Ordinal))
                 return true;
             return false;

@@ -262,6 +262,7 @@ internal sealed partial class MethodTranslator
                     return true;
                 // What was put in order is a new array already, which nobody else has, and so is that of a text.
                 case PipelineEnd.ToArray or PipelineEnd.ToList when (hasOrder || isText) && !content.Type.Element!.IsReference && !content.Type.HasReferences:
+                    NeedsNoRoom();
                     Make(content, callee.Signature.ReturnType, instruction, state);
                     return true;
                 case PipelineEnd.Any:
@@ -289,8 +290,13 @@ internal sealed partial class MethodTranslator
         // No step of a query gives more than it gets. So what comes out of a text is no longer than the text.
         void PushJoined(ModelValue characters)
         {
-            if (isText) Push(state, _values.TextOf(characters));
-            else PushText(characters, state, instruction);
+            if (!isText)
+            {
+                PushText(characters, state, instruction);
+                return;
+            }
+            NeedsNoRoom();
+            Push(state, _values.TextOf(characters));
         }
 
         LinqPipeline Longer(char kind)

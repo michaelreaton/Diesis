@@ -517,13 +517,42 @@ internal sealed partial class MethodTranslator
     private bool _makesNoLonger = true;
 
     /// <summary>
-    /// How many characters a text has at most of which a model knows nothing. That is one number for all of them, since a model does not tell them apart, and it only grows. So a text that is joined to itself again and
-    /// again gets long, also when it is another method each time that does it. It begins with the text of one number.
+    /// The texts and objects of which a model knows nothing. A model does not tell them apart, but each of these values says how many characters the text has at most. Nobody gets one without saying that, and
+    /// whoever has no reason says that it can be of any length. So a place that makes one and is not looked at is refused, and not wrong.
     /// </summary>
-    private int _mostUnknown = MostOfNumber;
+    private sealed class UnknownTexts(ModelValues values)
+    {
+        private readonly Dictionary<int, ModelValue> _ofLength = [];
+        private readonly Dictionary<ModelValue, int> _most = [];
 
-    /// <summary>What a number, a date, a place for one with its width, or the name of an enum has at most. A name of several thousand letters does no harm: what .NET allows is a thousand times more than what is short here.</summary>
-    private const int MostOfNumber = MostFormatAlignment;
+        /// <summary>One with at most so many characters.</summary>
+        public ModelValue Of(long most)
+        {
+            int length = (int)Math.Min(most, Long);
+            if (_ofLength.TryGetValue(length, out ModelValue? known)) return known;
+            ModelValue value = values.Variable(ModelType.Opaque, null);
+            _ofLength.Add(length, value);
+            _most.Add(value, length);
+            return value;
+        }
+
+        /// <summary>One that can have any length, or is no text at all.</summary>
+        public ModelValue OfAnyLength() => Of(Long);
+
+        /// <summary>How many characters it has at most. Null when a value is none of these.</summary>
+        public int? MostOf(ModelValue value) => _most.TryGetValue(value, out int most) ? most : null;
+    }
+
+    private readonly UnknownTexts _unknown;
+
+    /// <summary>
+    /// What a number or a date has at most, in every culture as .NET makes it and with every format that is accepted, and also a message of .NET itself. The longest that was found is a <c>double</c> with 568 characters, over 907
+    /// cultures, and a message with 704, over 8,511 of them.
+    /// </summary>
+    internal const int MostOfNumber = 1024;
+
+    /// <summary>How often a message of .NET has one place for a value at most. It was 4 in those.</summary>
+    internal const int MostPlacesInMessage = 16;
 
     private const int Long = MostInShort + 1;
 
@@ -539,24 +568,43 @@ internal sealed partial class MethodTranslator
     /// <param name="instruction">The instruction that makes it.</param>
     private void RequireRoom(bool fits, string construct, CilInstruction instruction)
     {
+        _isAskedForRoom = true;
         if (fits) return;
         _makesNoLonger = false;
         if (CatchesEndOfMemory(instruction)) throw Refuse(construct, instruction);
     }
 
-    /// <summary>Asks for a new array, and for the room that a new list or dictionary is told to have.</summary>
-    private void RequireRoom(CilInstruction instruction, CodeState state)
+    /// <summary>Whether the instruction that is followed has asked for room, or has said that it needs none to speak of.</summary>
+    private bool _isAskedForRoom;
+
+    /// <summary>Says that an instruction makes nothing that .NET could have no room for by its length alone: it has a size of its own, or is no longer than something that is there.</summary>
+    private void NeedsNoRoom() => _isAskedForRoom = true;
+
+    /// <summary>
+    /// The net below all that: whatever a constructor or a call gives has to be no longer than something that is there, or it was asked for. So one that somebody adds and that asks for nothing is refused, and not
+    /// wrong.
+    /// </summary>
+    private void RequireAsked(CodeState state, CilInstruction instruction)
     {
-        if (instruction.Operation is not (ILOpCode.Newarr or ILOpCode.Newobj) || state.Stack.Count == 0 || !state.Stack[^1].Type.IsBits) return;
-        if (instruction.Operation == ILOpCode.Newobj && (Resolve(instruction) is var made) && (made.Signature.ParameterTypes is not [var only] || !only.Is(PrimitiveTypeCode.Int32) || !made.TypeName.StartsWith("System.Collections.", StringComparison.Ordinal))) return;
-        RequireRoom(IsShort(state.Stack[^1]), AnyLength, instruction);
+        if (_isAskedForRoom || state.Stack.Count == 0) return;
+        ModelValue made = state.Stack[^1];
+        if (made.Place is { } place && (made.Type != ModelType.Address || state.Variable(place.Variable) is null)) return;
+        if (made.Place is { } at) made = _values.At(state.Variable(at.Variable)!, at.Path.AsSpan());
+        if (made.Type.Kind == ModelTypeKind.Array || IsCharacters(made)) RequireRoom(HasFew(made) || IsNoLonger(made), AnyLength, instruction);
     }
 
-    private void RequireRoom(MethodModel model, CilInstruction instruction)
+    /// <summary>Whether an array or a text is one that was there, or has as many elements as one that was there, or some of them in a row.</summary>
+    private static bool IsNoLonger(ModelValue value) => value.Operation switch
     {
-        RequireRoom(model.MakesNoLonger, "a call that makes a text or an array of any length where the end of the memory is caught", instruction);
-        if (!model.MakesNoLonger || model.Result.Kind == ModelTypeKind.Opaque || GivesOnlyUnknownText(model)) NoteUnknown(model.MakesNoLonger ? model.MostOfUnknown : Long);
-    }
+        ModelOperation.Variable or ModelOperation.Part or ModelOperation.Element or ModelOperation.Content => true,
+        ModelOperation.Units or ModelOperation.TextOf or ModelOperation.SetElement or ModelOperation.Fill or ModelOperation.Reverse => IsNoLonger(value.Arguments[0]),
+        ModelOperation.Select => IsNoLonger(value.Arguments[1]) && IsNoLonger(value.Arguments[2]),
+        ModelOperation.Copy => value.Arguments is [var from, _, { Operation: ModelOperation.NewArray } made, { IsLiteral: true, Literal: var at }, var many] && at == 0 && made.Arguments[0] == many && IsNoLonger(from),
+        _ => false,
+    };
+
+    private void RequireRoom(MethodModel model, CilInstruction instruction)
+        => RequireRoom(model.MakesNoLonger, "a call that makes a text or an array of any length where the end of the memory is caught", instruction);
 
     /// <summary>The same for a list or dictionary that got more, and now has this.</summary>
     private void RequireRoomForMore(ModelValue content, CilInstruction instruction) => RequireRoom(HasFew(content), "a list of any length that gets longer where the end of the memory is caught", instruction);
@@ -564,17 +612,38 @@ internal sealed partial class MethodTranslator
     /// <summary>The same for a text with these characters.</summary>
     private void RequireRoomForText(ModelValue units, CilInstruction instruction) => RequireRoom(HasFew(units) || IsOfOneText(units), AnyText, instruction);
 
-    /// <summary>The same for a text of which a model knows nothing, and that has at most so many characters.</summary>
-    private void RequireRoomForUnknown(long most, CilInstruction instruction)
+    /// <summary>A new text of which a model knows nothing, and that has at most so many characters.</summary>
+    private ModelValue NewUnknownText(long most, CilInstruction instruction)
     {
-        NoteUnknown(most);
         RequireRoom(most <= MostInShort, AnyText, instruction);
+        return _unknown.Of(most);
     }
 
-    private void NoteUnknown(long most) => _mostUnknown = Math.Max(_mostUnknown, (int)Math.Min(most, Long));
+    /// <summary>How many characters come from one part of such a text: another text, or what .NET writes for a value in an <c>object</c>. Of everything else that is not known.</summary>
+    private int MostOfPart(ModelValue part)
+        => part == _null ? 0 : IsCharacters(part) ? MostOf(part) : _unknown.MostOf(part)
+            ?? (_boxed.TryGetValue(part, out (ModelValue Value, KnownType Type) boxed) ? MostWritten(boxed.Type) : _boxedNullables.TryGetValue(part, out KnownType? nullable) ? MostWritten(nullable) : Long);
 
-    /// <summary>How many characters come from one part of such a text: another text, or the text of a number.</summary>
-    private int MostOfPart(ModelValue part) => part == _null ? 0 : IsAnyText(part) ? _mostUnknown : IsCharacters(part) ? MostOf(part) : MostOfNumber;
+    /// <summary>The same where the code says of which type the value is.</summary>
+    private int MostOfPart(ModelValue part, CilType type) => MostWritten(type) is <= MostInShort and var most ? most : MostOfPart(part);
+
+    /// <summary>How many characters .NET writes at most for a value of a type: a number or a date, or the names of an enum. For every other type nothing is known.</summary>
+    private int MostWritten(CilType type)
+    {
+        type = SomeOf(type);
+        if (IsNumber(type) || type.Is(PrimitiveTypeCode.Boolean) || type.Is(PrimitiveTypeCode.Char) || (Numbers.Contains(type.Text) && IsCoreNamed(type))) return MostOfNumber;
+        return KnownType.TryFrom(_assembly, type) is { } known ? MostWritten(known) : Long;
+    }
+
+    private static int MostWritten(KnownType type)
+    {
+        if (type.IsNullable) return type.Arguments is [var inner] ? MostWritten(inner) : Long;
+        if (!type.IsEnum) return type.Element is null && type.Assembly is { Name: "System.Private.CoreLib" } home && WrittenShort.Contains(home.NameOf(type.Handle)) ? MostOfNumber : Long;
+        // One with flags can have all names in one text.
+        MetadataReader metadata = type.Assembly!.Metadata;
+        long names = type.Definition.GetFields().Sum(f => metadata.GetString(metadata.GetFieldDefinition(f).Name).Length + 2L);
+        return (int)Math.Min(Long, Math.Max(MostOfNumber, names));
+    }
 
     /// <summary>Something is added to an interpolated text. A loop begins without any such text, so one that goes on from round to round can be of any length.</summary>
     private void AddTo(CodeState state, int variable, int most, CilInstruction instruction)
@@ -585,7 +654,7 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>An interpolated text is finished, and becomes one of which nothing is known.</summary>
-    private void Finish(CodeState state, int variable, CilInstruction instruction) => RequireRoomForUnknown(state.Written.GetValueOrDefault(variable, Long), instruction);
+    private ModelValue Finish(CodeState state, int variable, CilInstruction instruction) => NewUnknownText(state.Written.GetValueOrDefault(variable, Long), instruction);
 
     private static ImmutableDictionary<int, int> MeetWritten(CodeState[] states)
         => states[0].Written.Where(w => states.All(s => s.Written.ContainsKey(w.Key))).ToImmutableDictionary(static w => w.Key, w => states.Max(s => s.Written[w.Key]));

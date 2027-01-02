@@ -36,9 +36,7 @@ internal sealed partial class MethodTranslator
         if (IsAnyText(a) || IsAnyText(b) || IsBoxedValue(a) || IsBoxedValue(b))
         {
             if (!(IsAnyText(a) || IsBoxedValue(a) || IsCharacters(a) || a == _null) || !(IsAnyText(b) || IsBoxedValue(b) || IsCharacters(b) || b == _null)) return false;
-            NoteUnknown(a);
-            NoteUnknown(b);
-            a = b = _opaque;
+            a = b = _unknown.Of(Math.Max(MostOfPart(a), MostOfPart(b)));
             return true;
         }
         if (!IsCharacters(a) && !IsCharacters(b)) return false;
@@ -53,18 +51,8 @@ internal sealed partial class MethodTranslator
     private void AsTexts(ModelValue[] ways)
     {
         if (!ways.Any(w => IsAnyText(w) || IsBoxedValue(w) || IsCharacters(w)) || !ways.All(w => IsAnyText(w) || IsBoxedValue(w) || IsCharacters(w) || w == _null)) return;
-        bool isKnown = !ways.Any(w => IsAnyText(w) || IsBoxedValue(w));
-        for (int i = 0; i < ways.Length; i++)
-        {
-            if (!isKnown) NoteUnknown(ways[i]);
-            ways[i] = isKnown ? OrNull(ways[i]) : _opaque;
-        }
-    }
-
-    /// <summary>A known text of any length that becomes one of which nothing is known.</summary>
-    private void NoteUnknown(ModelValue text)
-    {
-        if (IsCharacters(text)) NoteUnknown(MostOf(text));
+        ModelValue? unknown = ways.Any(w => IsAnyText(w) || IsBoxedValue(w)) ? _unknown.Of(ways.Max(MostOfPart)) : null;
+        for (int i = 0; i < ways.Length; i++) ways[i] = unknown ?? OrNull(ways[i]);
     }
 
     /// <summary>A text as a variable of the type <c>string</c> or <c>object</c> has it. Null when it is no text.</summary>
@@ -72,8 +60,7 @@ internal sealed partial class MethodTranslator
     {
         if (IsString(type)) return value == _null ? _values.Characters(null) : IsCharacters(value) || IsAnyText(value) ? value : null;
         if (!IsCharacters(value) || !type.Is(PrimitiveTypeCode.Object)) return null;
-        NoteUnknown(value);
-        return _opaque;
+        return _unknown.Of(MostOf(value));
     }
 
     /// <summary>A text whose characters are read or compared.</summary>
@@ -293,6 +280,7 @@ internal sealed partial class MethodTranslator
             case "ToCharArray" when types.Length == 0:
             {
                 if (UnitsOf(PopText(state, instruction), ref place) is not { } units) return false;
+                NeedsNoRoom();
                 Make(units, callee.Signature.ReturnType, instruction, state);
                 return true;
             }
@@ -315,6 +303,7 @@ internal sealed partial class MethodTranslator
                 ModelValue rest = _values.Binary(ModelOperation.Subtract, _values.Length(units), start);
                 if (given is not null && !Fails(_values.Compare(ModelOperation.UnsignedLess, rest, given), Outside, ref place)) return false;
                 ModelValue many = given ?? rest;
+                NeedsNoRoom();
                 Push(state, _values.TextOf(_values.Copy(units, start, _values.NewArray(ModelType.Bits16, many), _values.Literal(32, 0), many)));
                 return true;
             }
@@ -328,6 +317,7 @@ internal sealed partial class MethodTranslator
                     : _values.Or(_values.Or(_values.Compare(ModelOperation.SignedLess, start, zero), _values.Compare(ModelOperation.SignedLess, told, zero)), _values.Compare(ModelOperation.SignedLess, rest, told));
                 if (!Fails(isOutside, "System.ArgumentOutOfRangeException", ref place)) return false;
                 ModelValue before = PartOf(_values, units, zero, start);
+                NeedsNoRoom();
                 Push(state, _values.TextOf(told is null ? before : _values.Append(before, PartOf(_values, units, _values.Binary(ModelOperation.Add, start, many), _values.Binary(ModelOperation.Subtract, rest, many)))));
                 return true;
             }
@@ -364,8 +354,7 @@ internal sealed partial class MethodTranslator
                     if (!IsAnyText(part) && !IsCharacters(part)) throw Refuse("a text that is not known", instruction);
                     most += MostOfPart(part);
                 }
-                RequireRoomForUnknown(most, instruction);
-                Push(state, _opaque);
+                Push(state, NewUnknownText(most, instruction));
                 return true;
             }
             case "Concat" when callee.IsStatic && types.Length == 1 && state.Stack[^1].Place is { } parts && _arraysOfParts.Contains(parts.Variable):

@@ -664,7 +664,8 @@ Also assumed:
 - What is handed in as an interface such as `IReadOnlyList<T>` is an array or a `List<T>`, an `IDictionary<K, V>` is a `Dictionary<K, V>`, and a `Memory<T>` or `ReadOnlyMemory<T>` is backed by an array or a `string`. A class or `MemoryManager<T>` of your own can do anything.
 - An array has less than 2^31 elements, as all arrays of .NET have. A theorem about an array often needs that as an assumption: `a.size < 2147483648`.
 - Every `BigInteger` parameter (and any `BigInteger` in a field, array, list or span handed in) has at most 2147483584 bits. This is a limit of what a proof says about parameters: in .NET 10 and 11 a caller can construct a larger one from more than 268435448 bytes, and in .NET 11.0.0 by shifting, and a theorem speaks about no such call.
-- Texts of exception messages are made with cultures as .NET ships them; a class of one's own derived from `CultureInfo` is not looked at.
+- Texts of exception messages are made with cultures as .NET ships them. A class of one's own derived from `CultureInfo` is not looked at, and neither is a culture that the program has changed. One with a minus sign of a
+  gigabyte has no room for a number below zero, and .NET ends with an `OutOfMemoryException`.
 - No other thread changes them during the call.
 - Nobody writes to a `readonly` field whose constructor has ended, or into an array in a `static readonly` one, by reflection, by `unsafe` code or through the class `Unsafe`. Diesis looks for every ordinary write, also through a `ref`, an `in`, a `ReadOnlySpan`, an expression tree or `[UnsafeAccessor]`, and does not rely on the field if there is one.
   It looks in the assembly with the field and, where others can name the field, in all that belong to the program: the one that you give to `diesis` or that has the method of your claim, and those beside it that these refer to.
@@ -733,8 +734,8 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
 - **Messages.** The message of an exception is not in the model, only its type. A parameter that is a text and is not read, such as the name of an argument, is not there either.
   .NET looks up its own error texts in resource files. A model leaves this search out, for every assembly of .NET: without the files the same exception comes with another message. A method that gives back such a
   text has no model.
-  A text that is made of values, as in `throw new ArgumentException($"no row {row}")`, is left out in the same way. Numbers are written by the rules of the thread's culture, and every culture of .NET can write each of
-  them, which a test compares.
+  A text that is made of values, as in `throw new ArgumentException($"no row {row}")`, is left out in the same way. Numbers are written by the rules of the thread's culture, and in every culture, as .NET makes them, each of
+  them can be written and has less than 1,024 characters. A test tries the longest ones in all of them.
   Some more ways to build a text have a model where every normal way ends in a `throw`: `string.Format` with a constant format and built-in values, `FormattableString.Invariant`, a `TimeSpan`, a `DateTime` in the
   invariant culture, and the strongly typed getters of `.resx` files that are embedded in the assembly itself. In other places, and wherever a message is read, they stay refused.
 - **The end of the stack.** A method that calls itself has as many calls inside each other in its model as it needs. .NET ends the whole program when the stack of the thread is full, often after some ten thousand calls
@@ -743,7 +744,7 @@ did what [your first proof](first-proof.md) says on both, word for word. The cal
 - **Time and memory.** That a method ends says nothing about how long it takes. An end of the memory is not in the model either. .NET also has a limit for the length of each array, list and `string`: no `string` has more than 1,073,741,791
   characters. What is longer ends with an `OutOfMemoryException`, however much memory there is, and a method that catches it goes on. So where the end of the memory is caught, also by `catch (Exception)` or by a `catch` without a type,
   nothing has a model that could reach such a limit: an array or text whose length the code does not say, `+` and `string.Concat`, `Insert`, `Replace` with texts, `new string` of an array or a span, `Path.Combine` and `Path.Join`, a list or
-  dictionary that gets longer, and a message with a text in it. It makes no difference whether the method does this itself or calls another one that does. What the code itself keeps short has a model there, and so has what is no longer than
+  dictionary that gets longer or is told its size, and a message with a text in it whose length is not known. It makes no difference whether the method does this itself or calls another one that does. What the code itself keeps short has a model there, and so has what is no longer than
   something that is there, such as `Substring`, `Trim` and the name of a file out of a path. A `catch` for another exception, such as `FormatException`, changes nothing.
 - **Damaged code.** .NET reads a whole method before it runs, and refuses it when an instruction is given something that it cannot take. No compiler writes such code. Where Diesis comes across it, there is no model, but in
   a block for an exception that never comes it looks only at how many values an instruction takes and whether each variable is there, and not at their types.
