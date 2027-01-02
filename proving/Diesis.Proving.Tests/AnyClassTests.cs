@@ -195,7 +195,8 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         string[] known = [.. terms.Constants];
         IEnumerable<CilMethod> generic = MethodsOf(typeof(AnyClassSamples)).Select(m => AnyClass.Of(Declared(m), new CilType?[AnyClass.ParametersIn(Declared(m)).Count()]));
         const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(Declared);
+        CodeAssembly tests = _library.Open(typeof(OneMemorySamples).Assembly.Location);
+        IEnumerable<CilMethod> others = typeof(OneMemorySamples).GetMethods(all).Where(static m => !m.ContainsGenericParameters && m.GetMethodBody() is not null && m.Name != nameof(OneMemorySamples.GoesAnywhere)).Select(m => DeclaredIn(tests, m));
         var written = new CodeModels();
         // To translate what these call of .NET would take a minute, as `GoesAnywhere` does, and would show no other words.
         foreach (CilMethod method in generic.Concat(others).Where(static m => CallsOnlyItsAssembly(m, [m]))) written.AddInMemory(method);
@@ -403,8 +404,10 @@ public sealed class AnyClassTests(MadeUpClasses madeUp) : IClassFixture<MadeUpCl
         }
     }
 
-    private CilMethod Declared(MethodBase method)
-        => CilMethod.OfType(madeUp.Samples, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
+    private CilMethod Declared(MethodBase method) => DeclaredIn(madeUp.Samples, method);
+
+    private static CilMethod DeclaredIn(CodeAssembly assembly, MethodBase method)
+        => CilMethod.OfType(assembly, MetadataTokens.TypeDefinitionHandle(method.DeclaringType!.MetadataToken)).Single(m => MetadataTokens.GetToken(m.Handle) == method.MetadataToken);
 
     private static MethodModel ModelOf(CilMethod method)
     {

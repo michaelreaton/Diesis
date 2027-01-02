@@ -34,6 +34,8 @@ public class WholeCheckTests
             _terms = Made("ExprArena", _levels);
             Checker = Made("TypeChecker", Made("Env"), _terms);
             CilMethod add = assembly.Metadata.TypeDefinitions.Where(t => assembly.NameOf(t) == "Diesis.TypeChecker").SelectMany(t => CilMethod.OfType(assembly, t)).Single(static m => m.Name == "AddDeclaration");
+            // This is the one that `diesis --model` writes: of a delegate that a method is given, it knows who gives it.
+            add = CodeModels.Closest(add);
             CodeModels.InMemoryWithCallees(add);
             _model = CodeModels.InMemoryOf(add);
             _add = new RealCall(TypeOf("TypeChecker").GetMethod("AddDeclaration")!);

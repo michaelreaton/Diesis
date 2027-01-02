@@ -26,20 +26,15 @@ public class MemoryRunTests
         ["InterfacesAsked.CallOfItself(bool)"] = SaysItself,
         ["InterfacesAsked.InstanceOfItself(bool)"] = SaysItself,
         ["InterfacesAsked.OfOneOfTwo(bool, bool)"] = SaysItself,
-        // For which class such a call runs, no model says yet: the object is of a class that the program can derive from, or a delegate that was kept in a field.
-        ["Threads.OfCountdown(int)"] = "Nobody knows what virtual void System.Threading.ManualResetEventSlim.Dispose(bool) does.",
-        ["Threads.OfLazy(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
-        ["Threads.OfLazyThatFails(int)"] = "Nobody knows what virtual int System.Func<int>.Invoke() does.",
+        // For which class such a call runs, no model says yet: the program can derive a class from that of the object.
         ["Tasks.AwaitsFault(string)"] = "Nobody knows what virtual string System.Exception.get_Message() does.",
-        ["Tasks.Cancels(int)"] = "Nobody knows what virtual void System.Threading.ContextCallback.Invoke(object) does.",
-        ["Tasks.Runs(int)"] = "Nobody knows what virtual void System.Threading.Tasks.TaskScheduler.QueueTask(System.Threading.Tasks.Task) does.",
-        // What a caller has put into the array need not be texts.
-        ["TakenForAnother.WordsOf(object[], int)"] = "a reference to a place as one of another type",
-        ["DelegatesAsValues.TakenAway(bool)"] = "Nobody knows what virtual bool object.Equals(object) does.",
+        ["Tasks.Runs(int)"] = "Nobody knows what bool System.Threading.Tasks.ThreadPoolTaskScheduler.TryExecuteTaskInline(System.Threading.Tasks.Task, bool) does.",
         // The random bytes of the system.
         ["Asked.OfGuid()"] = "a number that only the system knows decides on the way",
         // The model has the hash code of a delegate as a number that it does not know.
         ["DelegatesAsValues.SameHash(int)"] = "the hash code of a delegate that the model has made",
+        // What a caller has put into the array need not be texts.
+        ["TakenForAnother.WordsOf(object[], int)"] = "a reference to a place as one of another type",
         ["CastsAndArrays.ClearAll(System.Array)"] = "Nobody knows what void System.Array.Clear(System.Array) does.",
         // Inputs for a struct with pointers in it are not made.
         // A class of the program or a provider writes a part of a text. Such a part is a call of its own, and the model does not know what it does.
