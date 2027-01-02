@@ -69,6 +69,11 @@ The newest come first. Lines about speed are explained in [performance](performa
 **An internal error in place of a model** ([280](https://github.com/michaelreaton/Diesis/issues/280)). When a method writes `(byte)(isNew ? 1 : 0)` into a field on one way, and leaves it as it was on another way that
 calls a method which can throw, Diesis ended with an error of its own. The same happened with the other numbers of 8, 16, 64 or 128 bits, `char` and enums. These methods have a model now.
 
+**A second kind of model, with one memory for all objects.** The usual model of a method gives each parameter a content of its own, and refuses a method where two names lead to one object. `diesis --model Shop.dll Shop.Cart.Add.inMemory`
+writes [a model with one memory](../proving/docs/one-memory.md): `ref`, spans, pointers, `Unsafe`, static fields and the code of .NET are followed there, and a claim speaks about the memory before and after the call. Where a method calls code
+that nobody can read, such as a delegate or a library without its file, the model has [a call that nobody knows](../proving/docs/unknown-calls.md): it may return, throw or change anything that it can reach, and a theorem has to hold for all of that. A method
+with a type parameter gets [one model for every class](../proving/docs/generic-methods.md), and one for each struct that you name. Such a model says by conditions what it takes for granted, such as `Dotnet.OneThread`. The usual models stay as they are.
+
 **Methods that have a model now:**
 
 - More of LINQ: `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, `Last`, `Single` and their relatives with `OrDefault`
