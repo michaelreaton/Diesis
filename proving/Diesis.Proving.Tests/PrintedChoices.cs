@@ -79,6 +79,10 @@ public static class PrintedChoices
     }
 
     public static bool OfList(List<int> a) => a.Count != 2;
+    public static bool OfTruth(bool flag) => flag;
+    public static bool OfTruth(int x) => true;
+    public static bool OfTwoSystems(int System, int System_) => System_ != 0 || System == 0;
+    public static bool OfUnreadSystem(int System, int x) => x == 0;
     public static T Given<T>(T x) => x;
     public static T GivenOrNot<T>(T x) => x;
     public static long GivenOrNot(long x) => x + 1;
@@ -105,6 +109,32 @@ public interface IPrintedShelf
     bool Has(int x);
     [OverloadResolutionPriority(1)] bool Has(long x);
     bool Keeps(int x);
+}
+
+/// <summary>A name that begins with a small letter. C# knows no other one with a capital.</summary>
+public static class printedMini
+{
+    public static bool Ok() => true;
+    public static void Flag(out bool value) => value = true;
+}
+
+/// <summary>Here the sentence has the name that the result of a call has in others.</summary>
+public static class @result
+{
+    public static int Read(in int x) => x;
+}
+
+/// <summary>And this is what we call an object that a method is called on.</summary>
+public enum @self { None, One }
+
+/// <summary>Conditions that give a whole comparison to one of two methods.</summary>
+public static class PrintedConditions
+{
+    public static Func<int, bool> IsZero() => static x => PrintedChoices.OfTruth(x == 0);
+    public static Func<int, bool> IsLess() => static x => PrintedChoices.OfTruth(x < 0);
+    public static Func<int, bool> IsOther() => static x => PrintedChoices.OfTruth(x != 0);
+    public static Func<int, bool> IsAfterThree() => static x => PrintedChoices.OfTruth(PrintedForms.Less(x) == 3);
+    public static Func<int, bool> IsEither() => static x => PrintedChoices.OfTruth(x < 0 | x == 3);
 }
 
 /// <summary>Old tests. A claim tells what they ask, and an example what they do.</summary>
@@ -374,6 +404,7 @@ public static class PrintedValues
             : type == typeof(long) ? (long)number
             : type == typeof(short) ? (short)number
             : type == typeof(bool) ? number % 2 != 0
+            : type.IsEnum ? Enum.ToObject(type, number)
             : type == typeof(int[]) ? Row(number).ToArray()
             : type == typeof(List<int>) ? Row(number).ToList()
             : type == typeof(PrintedPair) ? new PrintedPair { X = number, Y = number ^ 5 }

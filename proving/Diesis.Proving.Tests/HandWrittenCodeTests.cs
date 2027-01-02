@@ -924,6 +924,14 @@ public sealed class HandWrittenCodeTests
             FieldBuilder number = word.DefineField("X", typeof(int), FieldAttributes.Public);
             word.DefineDefaultConstructor(MethodAttributes.Public);
             word.CreateType();
+            // A parameter without a name gets one from us, and not that of a type or of a namespace.
+            TypeBuilder[] named = [module.DefineType("argument1", TypeAttributes.Public | TypeAttributes.Sealed), module.DefineType("argument2.Thing", TypeAttributes.Public | TypeAttributes.Sealed)];
+            FieldBuilder[] fields = [.. named.Select(static t => t.DefineField("X", typeof(int), FieldAttributes.Public))];
+            foreach (TypeBuilder one in named)
+            {
+                one.DefineDefaultConstructor(MethodAttributes.Public);
+                one.CreateType();
+            }
             TypeBuilder odd = module.DefineType("Odd", OnlyShared);
             Method(odd, "Once", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
             Method(odd, "Twice", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
@@ -933,16 +941,18 @@ public sealed class HandWrittenCodeTests
             odd.DefineProperty("At", PropertyAttributes.None, typeof(int), [typeof(int)]).SetGetMethod(Method(odd, "get_At", Shared | MethodAttributes.SpecialName, typeof(int), [typeof(int)], OpCodes.Ldarg_0));
             Method(odd, "IsNotZero", Shared, typeof(bool), [box], OpCodes.Ldarg_0, (OpCodes.Ldfld, field), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
             Method(odd, "HasX", Shared, typeof(bool), [word], OpCodes.Ldarg_0, (OpCodes.Ldfld, number), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            Method(odd, "HasBoth", Shared, typeof(bool), named, OpCodes.Ldarg_0, (OpCodes.Ldfld, fields[0]), OpCodes.Ldarg_1, (OpCodes.Ldfld, fields[1]), OpCodes.Or, OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
             odd.CreateType();
         }, (path, _) =>
         {
             using (CodeLibrary library = CodeLibrary.Beside(path))
             {
                 CodeAssembly own = library.Open(path);
-                Assert.Equal([("Once", "Odd.Once(x)"), ("Twice", null), ("Twice", null), ("c d", null), ("get_e f", null), ("get_At", null), ("IsNotZero", "Odd.IsNotZero(x)"), ("HasX", "Odd.HasX(x)")],
+                Assert.Equal([("Once", "Odd.Once(x)"), ("Twice", null), ("Twice", null), ("c d", null), ("get_e f", null), ("get_At", null), ("IsNotZero", "Odd.IsNotZero(x)"), ("HasX", "Odd.HasX(x)"), ("HasBoth", "Odd.HasBoth(x, x)")],
                     CodeModels.Find(own, "Odd").Select(static m => (m.Name, CallText.Of(m, [.. m.Parameters.Select(static _ => "x")]))));
             }
-            foreach ((string method, string says) in ((string, string)[])[("Odd.IsNotZero", "NO: Odd.IsNotZero(a Box with a b = 0) returns false"), ("Odd.HasX", "NO: Odd.HasX(new @class { X = 0 }) returns false")])
+            foreach ((string method, string says) in ((string, string)[])[("Odd.IsNotZero", "NO: Odd.IsNotZero(a Box with a b = 0) returns false"), ("Odd.HasX", "NO: Odd.HasX(new @class { X = 0 }) returns false"),
+                ("Odd.HasBoth", "For every argument1 argument1_, argument2.Thing argument2_: Odd.HasBoth(argument1_, argument2_) returns true.")])
             {
                 var text = new StringWriter();
                 Assert.Equal(CheckExport.ExitRejected, ConsoleOfTest.Run(() => ProposeCommand.Run([path, method], static (_, run) => run()), text, both: true));

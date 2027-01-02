@@ -123,8 +123,9 @@ internal static class CodeText
     /// <summary>The type of the elements for an array, a list, a span and a memory. Null for another type.</summary>
     private static CilType? ElementsOf(CilType type) => type.Kind == CilTypeKind.Array ? type.Element : CodeTypes.ElementOfList(type) ?? CodeTypes.ElementShown(type);
 
-    /// <summary>The same where C# would take a value for one of another type, since a second method has the same name.</summary>
-    public static string WithType(string text, string type) => text.StartsWith($"({type})", StringComparison.Ordinal) ? text : text.StartsWith('-') ? $"({type})({text})" : $"({type}){text}";
+    /// <summary>The same where C# would take a value for one of another type, since a second method has the same name. A cast takes the next operand only, so what has an operator is in brackets.</summary>
+    public static string WithType(string text, string type)
+        => CallText.HasOperator(text) || text.StartsWith('-') ? $"({type})({text})" : text.StartsWith($"({type})", StringComparison.Ordinal) ? text : $"({type}){text}";
 
     /// <summary>A struct or an object by its fields. Where C# has no way to make one with them, as for a private field with something else than a constructor is given, the text says what it is and does not look like C#.</summary>
     private static string OfFields(CilType type, ModelRecord record, object[] parts)

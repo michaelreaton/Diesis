@@ -266,6 +266,16 @@ internal static class CallText
     /// <summary>What a static call begins with, and a variable with this name would hide.</summary>
     public static string? BeginningOf(CilMethod method) => method.IsStatic ? TypeOf(method).Split('.', '<')[0].TrimStart('@') : null;
 
+    /// <summary>All names that the types have which a sentence about a method can name: its own, those of its parameters and of its result, each with the types and namespaces around it. What we call something ourselves is none of them.</summary>
+    public static IEnumerable<string> NamesOfTypes(CilMethod method)
+    {
+        return [.. TypeNames(method), .. method.Signature.ParameterTypes.Append(method.Signature.ReturnType).Concat(method.Context.OfType).Concat(method.TypeArguments).SelectMany(Of)];
+
+        static IEnumerable<string> Of(CilType type)
+            => type.IsPlace || type.Kind == CilTypeKind.Array ? Of(type.Element!)
+                : type.Kind is CilTypeKind.Named or CilTypeKind.Generic ? [.. CodeTypes.WithoutNumbers((type.Kind == CilTypeKind.Generic ? type.Element! : type).Text).Split('.'), .. type.Kind == CilTypeKind.Generic ? type.Arguments.SelectMany(Of) : []] : [];
+    }
+
     /// <summary>The property that is read or written by a method.</summary>
     private static PropertyDefinition? PropertyOf(CilMethod method)
     {
@@ -295,10 +305,12 @@ internal static class CallText
     /// <summary>An operand, or what a method is called on.</summary>
     private static string InBrackets(string text) => IsOne(text) ? text : $"({text})";
 
-    /// <summary>Whether a text is one thing, whatever stands beside it: a name, a call, a text in quotes or a new object. All others have a sign or a type at the beginning, or a space outside of brackets.</summary>
-    private static bool IsOne(string text)
+    /// <summary>Whether a text is one thing, whatever stands beside it: a name, a call, a text in quotes or a new object. All others have a sign or a type at the beginning, or an operator.</summary>
+    private static bool IsOne(string text) => text.Length > 0 && text[0] is not ('(' or '[' or '-' or '+' or '!' or '~') && !HasOperator(text);
+
+    /// <summary>Whether a text has an operator between two operands that is in no brackets, as <c>x == 0</c> has. A cast before it would take the first operand only. Such an operator has a space beside it, and nothing else has one outside of brackets.</summary>
+    public static bool HasOperator(string text)
     {
-        if (text.Length == 0 || text[0] is '(' or '[' or '-' or '+' or '!' or '~') return false;
         bool isNew = text.StartsWith("new ", StringComparison.Ordinal);
         var open = new Stack<char>();
         for (int i = isNew ? 4 : 0; i < text.Length; i++)
@@ -312,8 +324,8 @@ internal static class CallText
             // A comparison has a space before its sign, and the types of a type have none.
             else if (c is '(' or '[' or '{' || (c == '<' && i > 0 && text[i - 1] != ' ')) open.Push(c);
             else if (c is ')' or ']' or '}' || (c == '>' && open.TryPeek(out char last) && last == '<')) open.TryPop(out _);
-            else if (c == ' ' && open.Count == 0 && !(isNew && i + 1 < text.Length && text[i + 1] == '{')) return false;
+            else if (c == ' ' && open.Count == 0 && !(isNew && i + 1 < text.Length && text[i + 1] == '{')) return true;
         }
-        return true;
+        return false;
     }
 }

@@ -99,12 +99,16 @@ internal sealed partial class ClaimLimit
         throw new FormatException($"\"{text}\" is neither a whole number nor one of the inputs {string.Join(", ", inputs.Select(static i => i.Type.Kind == ModelTypeKind.Array ? i.InCode + ".Length" : i.InCode))}.");
     }
 
-    /// <summary>Which input has a name. It can be the one that C# has, or the one of the theorem, where an input that nothing reads begins with an underscore. Less than zero when there is none.</summary>
+    /// <summary>
+    /// Which input has a name. It can be the one that C# has, or the one of the theorem, where an input that nothing reads begins with an underscore. The sentence has another one than C# where a name would hide a type, and that is good, too.
+    /// An <c>@</c> does not change a name, and says that the one in C# is meant. Less than zero when there is none.
+    /// </summary>
     /// <exception cref="FormatException">The name is that of two inputs.</exception>
     private static int InputOf(string name, IReadOnlyList<ClaimInput> inputs)
     {
-        int inCode = Find(i => i.InCode.TrimStart('@') == name.TrimStart('@')), inTheorem = Find(i => i.Name == name);
-        if (inCode >= 0 && inTheorem >= 0 && inCode != inTheorem)
+        string plain = name.TrimStart('@');
+        int inSource = Find(i => i.InSource == plain), inCode = inSource >= 0 ? inSource : Find(i => i.InCode.TrimStart('@') == plain), inTheorem = Find(i => i.Name == plain);
+        if (inCode >= 0 && inTheorem >= 0 && inCode != inTheorem && plain == name)
             throw new FormatException($"\"{name}\" is the input {inputs[inCode].InCode}, and also the name that the theorem has for the input {inputs[inTheorem].InCode}. Write @{inputs[inCode].InCode.TrimStart('@')} for the one and @{inputs[inTheorem].InCode.TrimStart('@')} for the other.");
         return inCode >= 0 ? inCode : inTheorem;
 

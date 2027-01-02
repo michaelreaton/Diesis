@@ -27,6 +27,7 @@ public class PrintedGauge
     public bool IsNotZero() => Value != 0;
     public void Rise() => Value++;
     public void RiseByTwo() => Value += 2;
+    public int After(@self other) => Value + (int)other;
     public static bool operator !(PrintedGauge gauge) => gauge.Value != 0;
 
     public class Inner
@@ -459,6 +460,12 @@ public sealed partial class PrintedCodeTests
         // A name of C# that looks like a number.
         new("PrintedChoices.From", "PrintedChoices.After", null, "For every int _1 with _1 == 0: PrintedChoices.From(_1) gives the same as PrintedChoices.After(_1), or throws the same exception.") { Given = "_1 == 0" },
         new("PrintedChoices.OfTwins", null, "holds", "For every int x, int _x with _x == 0: PrintedChoices.OfTwins(x, _x) returns true.") { Given = "@_x == 0" },
+        // C# has the letter as it is, also where the sentence begins with it. What we call something has the name of no type.
+        new("printedMini.Ok", null, "holds", "printedMini.Ok() returns true."),
+        new("printedMini.Flag", null, "holds", "printedMini.Flag(out value) leaves true in value.", "bool value"),
+        new("printedMini.Flag", "printedMini.Flag", "same", "printedMini.Flag(out value) gives the same as printedMini.Flag(out value), or throws the same exception. What they leave in value is the same, too.", "bool value"),
+        new("PrintedChoices.Id", "result.Read", "back", "For every int x: result.Read(in result_) gives x back, where result_ is what PrintedChoices.Id(x) gives."),
+        new("PrintedGauge.After", "PrintedGauge.After", "same", "For every Diesis.Proving.Tests.PrintedGauge self_, Diesis.Proving.Tests.self other: self_.After(other) gives the same as self_.After(other), or throws the same exception."),
         // What a method leaves is no result.
         new("PrintedChoices.SetTrue", null, "holds", "PrintedChoices.SetTrue(out ok) leaves true in ok.", "bool ok"),
     ];
@@ -705,6 +712,21 @@ public sealed partial class PrintedCodeTests
     public void An_old_test_is_told_with_the_methods_that_it_calls(string test, string says)
         => Assert.Contains(says, ProposeTests.Propose(Full("PrintedOld." + test)).Text, StringComparison.Ordinal);
 
+    /// <summary>A cast takes the next operand only, and <c>(bool)x == 0</c> is no C#. The text is compiled here, and says the same as the condition.</summary>
+    [Theory]
+    [InlineData("IsZero", "PrintedChoices.OfTruth((bool)(x == 0))")]
+    [InlineData("IsLess", "PrintedChoices.OfTruth((bool)(x < 0))")]
+    [InlineData("IsOther", "PrintedChoices.OfTruth((bool)(x != 0))")]
+    [InlineData("IsAfterThree", "PrintedChoices.OfTruth((bool)(PrintedForms.Less(x) == 3))")]
+    [InlineData("IsEither", "PrintedChoices.OfTruth((bool)(x < 0 || x == 3))")]
+    public void A_cast_is_about_all_that_is_given(string name, string condition)
+    {
+        Assert.Equal($"For every int x: {condition}  (the condition in {name}).", ProposeTests.Propose(Full("PrintedConditions." + name)).Text.Split('\n')[0].TrimEnd('\r'));
+        var printed = Compiled($"using Diesis.Proving.Tests;\npublic static class Printed\n{{\n    public static bool Is(int x) => {condition};\n}}\n").GetType("Printed")!.GetMethod("Is")!.CreateDelegate<Func<int, bool>>();
+        var compiled = (Func<int, bool>)typeof(PrintedConditions).GetMethod(name)!.Invoke(null, null)!;
+        Assert.All([int.MinValue, -1, 0, 1, 3, 4, int.MaxValue], x => Assert.Equal(compiled(x), printed(x)));
+    }
+
     /// <summary>Each variable that the text gives for a parameter of another type is read by the compiler here. What it refuses may not be given.</summary>
     [Fact]
     public void A_variable_is_given_for_another_type_only_where_CSharp_makes_the_one_into_the_other()
@@ -728,6 +750,21 @@ public sealed partial class PrintedCodeTests
     {
         (int ended, string text) = Propose("PrintedChoices.OfTwins", null, null, given);
         Assert.Equal((exit, says), (ended, text.Split('\n')[0].TrimEnd('\r')));
+    }
+
+    /// <summary>The name of a parameter can be another one in the sentence, as it would hide a type there. The one in C# is good as before, and an <c>@</c> does not change it.</summary>
+    [Theory]
+    [InlineData("OfSystem", "System == 1", "For every int System_, byte[] bytes with System_ == 1: PrintedChoices.OfSystem(ref System_, bytes) returns true.")]
+    [InlineData("OfSystem", "@System == 1", "For every int System_, byte[] bytes with System_ == 1: PrintedChoices.OfSystem(ref System_, bytes) returns true.")]
+    [InlineData("OfSystem", "@System_ == 1", "For every int System_, byte[] bytes with System_ == 1: PrintedChoices.OfSystem(ref System_, bytes) returns true.")]
+    [InlineData("OfTwoSystems", "@System == 0", "For every int System__, int System_ with System__ == 0: PrintedChoices.OfTwoSystems(System__, System_) returns true.")]
+    [InlineData("OfTwoSystems", "@System_ == 1", "For every int System__, int System_ with System_ == 1: PrintedChoices.OfTwoSystems(System__, System_) returns true.")]
+    [InlineData("OfUnreadSystem", "System == 1 && x == 0", "For every int System_, int x with System_ == 1 and x == 0: PrintedChoices.OfUnreadSystem(System_, x) returns true.")]
+    [InlineData("OfUnreadSystem", "@System == 1 && x == 0", "For every int System_, int x with System_ == 1 and x == 0: PrintedChoices.OfUnreadSystem(System_, x) returns true.")]
+    public void A_limit_can_have_the_name_that_a_sentence_has_not(string method, string given, string says)
+    {
+        (int ended, string text) = Propose("PrintedChoices." + method, null, null, given);
+        Assert.Equal((CheckExport.ExitAccepted, says), (ended, text.Split('\n')[0].TrimEnd('\r')));
     }
 
     [Fact]

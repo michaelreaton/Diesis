@@ -41,6 +41,9 @@ internal sealed record ClaimInput(string Name, ModelType Type, CilType Code)
     /// <summary>Its name as C# has it. In Lean some words have a sign around them, and what nothing reads begins with an underscore.</summary>
     public string InCode { get => field ?? CallText.Name(Name.Trim('«', '»')); init; }
 
+    /// <summary>The name that its parameter has in the source. <see cref="InCode"/> is another one where that would hide a type. Null when there is none, or nobody here knows it.</summary>
+    public string? InSource { get; init; }
+
     /// <summary>Its type as the code says it.</summary>
     public string Declared => IsTested ? "object" : CodeText.TypeOf(Code);
 
@@ -120,7 +123,7 @@ internal sealed class MethodClaim
         var models = new CodeModels();
         MethodModel one = ModelOf(models, first);
         MethodModel? two = second is null ? null : ModelOf(models, second);
-        IReadOnlyList<ClaimInput> inputs = InputsOf(models, one, NamesOf(first, TakenNames(first, second)));
+        IReadOnlyList<ClaimInput> inputs = InputsOf(models, one, NamesOf(first, first, second));
         switch (kind)
         {
             case ClaimKind.Holds when one.Result != ModelType.Bool:
@@ -266,7 +269,7 @@ internal sealed class MethodClaim
         // The names of the model, so that the statement and the model speak of the same.
         LeanDefinition definition = DefinitionOf(models, model);
         (CodeParameter Code, string Name)[] codes = [.. model.Method.Parameters.Zip(names).Where((_, i) => model.Inputs[i] is not null)];
-        return [.. model.Parameters.Select((p, i) => new ClaimInput(definition.Parameters[i].Name, p.Type, codes[i].Code.Type) { IsTested = codes[i].Code.IsTested })
+        return [.. model.Parameters.Select((p, i) => new ClaimInput(definition.Parameters[i].Name, p.Type, codes[i].Code.Type) { IsTested = codes[i].Code.IsTested, InSource = codes[i].Code.IsThis ? null : codes[i].Code.Name })
             // The condition of a test has the variables of the test, and not those of the lambda.
             .Select((input, i) => IsLambda(model.Method) ? input : input with { InCode = codes[i].Name })];
     }
@@ -369,24 +372,29 @@ internal sealed class MethodClaim
 
     /// <summary>The names of the parameters as C# has them. An object that a method is called on has none, and in a file that no C# compiler has written another one can be missing.</summary>
     /// <param name="method">The method.</param>
-    /// <param name="taken">What no variable may be called, as the claim has something else with that name.</param>
-    private static string[] NamesOf(CilMethod method, IReadOnlyCollection<string> taken)
+    /// <param name="first">The first method of the claim.</param>
+    /// <param name="second">The second one, when there is one.</param>
+    private static string[] NamesOf(CilMethod method, CilMethod first, CilMethod? second)
     {
-        var used = new HashSet<string>(method.Parameters.Where(static p => !p.IsThis).Select(static p => p.Name ?? "").Except(taken));
-        used.UnionWith(taken);
-        return [.. method.Parameters.Select((p, i) => !p.IsThis && p.Name is { Length: > 0 } name && !taken.Contains(name) ? CallText.Name(name) : Free(p.IsThis ? "self" : p.Name is { Length: > 0 } other ? other : $"argument{i + 1}"))];
-
-        string Free(string name)
-        {
-            while (!used.Add(name)) name += "_";
-            return name;
-        }
+        // No variable may be called like these, as the claim has something else with that name.
+        string[] taken = TakenNames(first, second);
+        HashSet<string> used = [.. method.Parameters.Where(static p => !p.IsThis).Select(static p => p.Name ?? ""), .. taken, .. TypeNames(first, second)];
+        return [.. method.Parameters.Select((p, i) => !p.IsThis && p.Name is { Length: > 0 } name && !taken.Contains(name) ? CallText.Name(name) : Free(p.IsThis ? "self" : p.Name is { Length: > 0 } other ? other : $"argument{i + 1}", used))];
     }
+
+    /// <summary>A name for something that has none in C#. It is new: a variable with the name of a type would hide that.</summary>
+    private static string Free(string name, HashSet<string> used)
+    {
+        while (!used.Add(name)) name += "_";
+        return name;
+    }
+
+    private static IEnumerable<string> TypeNames(CilMethod first, CilMethod? second) => new[] { first, second }.OfType<CilMethod>().SelectMany(CallText.NamesOfTypes);
 
     /// <summary>With what a static call, or one of .NET in an example, begins. A variable with the same name would hide the class from it.</summary>
     private static string[] TakenNames(CilMethod first, CilMethod? second) => [.. new[] { "System", CallText.BeginningOf(first), second is null ? null : CallText.BeginningOf(second) }.OfType<string>().Distinct()];
 
-    private string[] NamesOf(MethodModel model) => NamesOf(model.Method, TakenNames(First.Method, Second?.Method));
+    private string[] NamesOf(MethodModel model) => NamesOf(model.Method, First.Method, Second?.Method);
 
     /// <summary>The names by which the claim speaks of the parameters of one of its methods. When two are compared, those of the first one stand for what both are given.</summary>
     private string[] NamesIn(MethodModel model)
@@ -486,16 +494,18 @@ internal sealed class MethodClaim
     public string InWords()
     {
         string one = IsCondition ? NameOf(First) : CallOf(First), left = Leaves(First).Any() ? $"what {one} leaves" : one;
-        string says = Kind switch
+        bool isInWords = !IsCondition && InCode(First) is null;
+        // A sentence begins with a capital letter, and C# stays as it is: `shop.IsFree()` and `Shop.IsFree()` are two methods.
+        (string says, bool beginsWithWords) = Kind switch
         {
-            ClaimKind.Rounds => $"{NameOf(First)} never fails, however many rounds it makes and whatever they draw{(RulesInWords() is { Length: > 0 } rules ? ". After each round: " + rules : "")}",
-            ClaimKind.Holds when IsCondition => ConditionText.Of(First) is { } condition ? $"{condition}  (the condition in {NameOf(First)})" : $"the condition in {NameOf(First)} is true",
-            ClaimKind.Holds => LeftIn is { } place ? $"{one} leaves true in {place}" : $"{one} returns true",
-            ClaimKind.Same => $"{one} gives the same as {CallOf(Second!)}, or throws the same exception",
+            ClaimKind.Rounds => ($"{NameOf(First)} never fails, however many rounds it makes and whatever they draw{(RulesInWords() is { Length: > 0 } rules ? ". After each round: " + rules : "")}", false),
+            ClaimKind.Holds when IsCondition => (ConditionText.Of(First) is { } condition ? $"{condition}  (the condition in {NameOf(First)})" : $"the condition in {NameOf(First)} is true", false),
+            ClaimKind.Holds => (LeftIn is { } place ? $"{one} leaves true in {place}" : $"{one} returns true", isInWords),
+            ClaimKind.Same => ($"{one} gives the same as {CallOf(Second!)}, or throws the same exception", isInWords),
             ClaimKind.Back when !Leaves(First).Any() && !Leaves(Second!).Any() => WayBack(),
-            ClaimKind.Back => $"{CallText.NameOf(Second!.Method)} makes {Inputs[0].InCode} again of {left}",
-            _ when LeftIn is { } place => $"what {one} leaves in {place} for the first n elements is how what it leaves there for the whole input begins, unless one of the two calls throws",
-            _ => $"what {one} gives for the first n elements is how its result for the whole input begins, unless one of the two calls throws",
+            ClaimKind.Back => ($"{CallText.NameOf(Second!.Method)} makes {Inputs[0].InCode} again of {left}", false),
+            _ when LeftIn is { } place => ($"what {one} leaves in {place} for the first n elements is how what it leaves there for the whole input begins, unless one of the two calls throws", true),
+            _ => ($"what {one} gives for the first n elements is how its result for the whole input begins, unless one of the two calls throws", true),
         };
         string every = string.Join(", ", IsCondition ? Shown.Where(x => !IsRounds(x.Input)).Select(static x => $"{x.Input.Declared} {x.Input.InCode}")
             : Taken(First).Where(static t => t.IsRead || !t.IsWritten).Select(t => $"{DeclaredOf(t.Code)} {NamesIn(First)[t.Number]}"));
@@ -503,27 +513,26 @@ internal sealed class MethodClaim
         string limits = string.Join(" and ", Limits.Select(static l => l.InWords())), conditions = string.Join(", and ", new[] { First, Second }.OfType<MethodModel>().SelectMany(ConditionsInWords).Distinct());
         string before = (every.Length == 0 ? "" : $"For every {every}") + (limits.Length == 0 ? "" : $" with {limits}");
         before += conditions.Length == 0 ? "" : before.Length == 0 ? $"Where {conditions}" : $", where {conditions}";
-        string all = $"{(before.Length == 0 ? "" : before + ": ")}{says}.{Beside()}";
-        return IsCondition ? all : char.ToUpperInvariant(all[0]) + all[1..];
+        return $"{(before.Length > 0 ? $"{before}: {says}" : beginsWithWords ? char.ToUpperInvariant(says[0]) + says[1..] : says)}.{Beside()}";
     }
 
     /// <summary>The conditions of a method with the names that the claim has for its parameters. Two parameters can have one name in the theorem: the object that a method is called on is <c>self</c> there, and a parameter can be that, too.</summary>
     private IEnumerable<string> ConditionsInWords(MethodModel model)
         => model.DifferentPlaces(IsCondition ? null : NamesIn(model)).Select(static p => new ModelCondition(ConditionKind.DifferentPlaces, p.First, p.Second)).Concat(model.Conditions().Where(static c => c.Kind != ConditionKind.DifferentPlaces)).Select(static c => c.InWords());
 
-    /// <summary>How the second method gives back what the first one was given. Where that needs a variable, or words, the result of the first one has a name.</summary>
-    private string WayBack()
+    /// <summary>How the second method gives back what the first one was given, and whether that begins with words and not with C#. Where it needs a variable, or words, the result of the first one has a name.</summary>
+    private (string Says, bool BeginsWithWords) WayBack()
     {
         CilMethod way = Second!.Method;
         string back = $"gives {Inputs[0].InCode} back";
         CodeParameter takes = TakesOne(Second, mayTakeMore: false)!.Value.Code;
         // `in` takes the result of a call, too. But C# takes another method with the same name then, when that one asks for the value.
         if (takes.Way == ParameterWay.Value || takes.IsThis)
-            if (InCode(First) is { } one && Becomes(Given(First)!, takes.Type, CallText.ChoiceOf(way)) && CallText.Of(way, [.. way.Parameters.Select(_ => one)], ChangesObject(Second)) is { } nested) return $"{nested} {back}";
-        string result = "result";
-        while (NamesOf(First).Contains(result)) result += "_";
+            if (InCode(First) is { } one && Becomes(Given(First)!, takes.Type, CallText.ChoiceOf(way)) && CallText.Of(way, [.. way.Parameters.Select(_ => one)], ChangesObject(Second)) is { } nested) return ($"{nested} {back}", false);
+        string result = Free("result", [.. NamesOf(First), .. TypeNames(First.Method, way)]);
         string[] given = [.. way.Parameters.Select(p => InPlace(p, result))];
-        return $"{(Becomes(Given(First)!, takes.Type, CallText.ChoiceOf(way)) ? CallText.Of(way, given, ChangesObject(Second)) : null) ?? CallText.InWords(way, given)} {back}, where {result} is what {CallOf(First)} gives";
+        string? call = Becomes(Given(First)!, takes.Type, CallText.ChoiceOf(way)) ? CallText.Of(way, given, ChangesObject(Second)) : null;
+        return ($"{call ?? CallText.InWords(way, given)} {back}, where {result} is what {CallOf(First)} gives", call is null);
     }
 
     /// <summary>What else has to be said, so that the sentence is true of C#: where the other method has another type, what is not said about an exception, and that a method can be overridden.</summary>
