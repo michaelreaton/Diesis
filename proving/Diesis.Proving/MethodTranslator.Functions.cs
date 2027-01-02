@@ -95,7 +95,7 @@ internal sealed partial class MethodTranslator
         foreach (CodeFunction function in functions)
         {
             ref ModelValue? argument = ref given[function.Parameter + before];
-            argument = function.Same is null ? ObjectOf(argument!) ?? _opaque : _opaque;
+            argument = function.Same is null ? ObjectOf(argument!) ?? _unknown.OfAnyLength() : _unknown.OfAnyLength();
         }
         return new CilMethod(callee.Assembly, callee.Handle, callee.Context, functions);
     }
@@ -153,7 +153,7 @@ internal sealed partial class MethodTranslator
         }
         else
         {
-            state.Stack[at] = ObjectOf(function) ?? _opaque;
+            state.Stack[at] = ObjectOf(function) ?? _unknown.OfAnyLength();
             // The models of these are given the characters of the text.
             if (ChangedTextModel(method) is not null && CallOfText(method, instruction, state, ref place) is { } changed) return changed;
         }

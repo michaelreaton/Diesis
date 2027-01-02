@@ -281,6 +281,11 @@ internal sealed partial class ClaimProof(MethodClaim claim, ProofFolder folder, 
             string kept = names.Length == 0 ? "" : $"simp (config := {{ zeta := false }}) only [{string.Join(", ", names)}, Outcome.value_bind, Outcome.throws_bind]\n";
             yield return new ProofWay("step by step, as plain numbers", kept + "by_its_steps");
         }
+        if (ComparesTexts)
+        {
+            yield return new ProofWay("one character after the other, in either case", unfolded + "by_its_characters");
+            yield return new ProofWay("one character after the other, in either case, as it runs", unfolded + "in_any_case\nby_its_walk", Unlimited, IsWalk: true);
+        }
         if (claim.HasTexts) yield return new ProofWay("one question about a text after the other", unfolded + "by_its_texts");
         if (HasNewOrder) yield return new ProofWay("with what is known of a sorted array", unfolded + "by_its_order");
         yield return new ProofWay("bit by bit", unfolded + "by_its_bits");
@@ -367,6 +372,9 @@ internal sealed partial class ClaimProof(MethodClaim claim, ProofFolder folder, 
 
     private bool UsesDecimal => claim.Models.Methods.Any(static m => PlacesIn(m.Model.Root).Any(static p => p.Step is CallStep { Function: { } function } && function.Arguments.Contains(ModelType.Decimal))
         || ValuesIn(m.Model.Root).Any(static v => v.Operation == ModelOperation.Calculate && v.Arguments.Any(static a => a.Type == ModelType.Decimal)));
+
+    private bool ComparesTexts => claim.Models.Methods.Any(static m => ValuesIn(m.Model.Root)
+        .Any(static v => v.Operation == ModelOperation.Calculate && RealFunction.All[(int)v.Literal] is var asked && asked.ComparesTexts));
 
     private bool UsesDateTime => claim.Models.Methods.Any(static m => m.Model.Method.TypeName == "System.DateTime"
         || m.Model.Parameters.Any(static p => p.Type.Name == "System.DateTime")

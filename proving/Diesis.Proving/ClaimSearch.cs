@@ -43,6 +43,7 @@ internal sealed partial class ClaimSearch
             else if (value.Operation == ModelOperation.Real && value.Type == ModelType.Double) _reals.Add(BitConverter.UInt64BitsToDouble((ulong)value.Arguments[0].Literal));
             else if (value.Operation == ModelOperation.Real && value.Type == ModelType.Single) _reals.Add(BitConverter.UInt32BitsToSingle((uint)value.Arguments[0].Literal));
             else if (value.Operation == ModelOperation.Calculate && RealFunction.All[(int)value.Literal] is var asked && (asked == RealFunction.IsWhiteSpace || asked == RealFunction.UnicodeCategory)) numbers.UnionWith(OfEachKind);
+            else if (value.Operation == ModelOperation.Calculate && RealFunction.All[(int)value.Literal] is var compares && compares.ComparesTexts) _ignoresCase = true;
             else if (value is { Operation: ModelOperation.Text, Name: { } text } && (value.Type == ModelType.Characters || value.Type == ModelType.Text)) _texts.Add(text);
         }
         foreach (ClaimLimit limit in claim.Limits)

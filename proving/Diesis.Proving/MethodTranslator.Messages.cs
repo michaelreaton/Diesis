@@ -37,14 +37,16 @@ internal sealed partial class MethodTranslator
     {
         if (callee is not { TypeName: "System.SR", IsStatic: true, Assembly.IsPartOfDotnet: true } && !IsNameOfArgument(callee)) return false;
         if (!callee.Signature.ReturnType.Is(PrimitiveTypeCode.String)) return false;
+        long most = 0;
         foreach (CilType type in callee.Signature.ParameterTypes.Reverse())
         {
             ModelValue written = Pop(state, instruction);
-            if (IsString(type) || callee.TypeName != "System.SR") continue;
             ModelValue?[] all = state.FormatArrays is not null && state.FormatArrays.TryGetValue(written, out ModelValue?[]? items) ? items : [written];
+            most += all.Sum(part => part is null ? 0 : (long)MostOfPart(part, type));
+            if (IsString(type) || callee.TypeName != "System.SR") continue;
             if (!all.All(value => IsHarmlessFormatArg(value, false, instruction))) throw Refuse("a message of .NET with a value whose text may fail or change something", instruction);
         }
-        Push(state, _opaque);
+        Push(state, NewUnknownText(MostOfNumber + (MostPlacesInMessage * most), instruction));
         return true;
     }
 
@@ -72,8 +74,9 @@ internal sealed partial class MethodTranslator
     /// <summary>A text of which nothing is known on one way and a known one on the other are together a text of which nothing is known. Null for two values of one type, which are not this case.</summary>
     private ModelValue? OneOfTwoTexts(ModelValue a, ModelValue b)
     {
-        if (a.Type == b.Type) return null;
-        return (IsAnyText(a) || IsCharacters(a)) && (IsAnyText(b) || IsCharacters(b)) ? _opaque : throw Refuse("a text that is not known");
+        if (a.Type == b.Type && (a == b || !IsAnyText(a) || !IsAnyText(b))) return null;
+        if (!(IsAnyText(a) || IsCharacters(a)) || !(IsAnyText(b) || IsCharacters(b))) throw Refuse("a text that is not known");
+        return _unknown.Of(Math.Max(MostOfPart(a), MostOfPart(b)));
     }
 
     /// <summary>
@@ -297,7 +300,8 @@ internal sealed partial class MethodTranslator
 
         if (TryGetVerifiedResourceKey(callee))
         {
-            Push(state, _opaque);
+            // Somebody had it as a text when it was written into the file. There can be another one for each language, in files that are not read here.
+            Push(state, _unknown.OfAnyLength());
             _usedThrowOnlyMessages = true;
             return true;
         }
@@ -330,8 +334,7 @@ internal sealed partial class MethodTranslator
         if (!_formattableStrings.TryGetValue(formattable, out (string Format, ModelValue Arguments) data) || state.FormatArrays is null || !state.FormatArrays.TryGetValue(data.Arguments, out ModelValue?[]? items))
             throw Refuse($"the method {callee.Display}", instruction);
         bool isInvariant = callee.Name == "Invariant";
-        RequireSafeFormat(callee, data.Format, items, isInvariant, instruction);
-        Push(state, _opaque);
+        Push(state, FormattedText(callee, data.Format, items, isInvariant, instruction));
         _usedThrowOnlyMessages = true;
         return true;
     }
@@ -377,19 +380,20 @@ internal sealed partial class MethodTranslator
             throw Refuse($"the method {callee.Display}", instruction);
         }
 
-        RequireSafeFormat(callee, format, args, isInvariant, instruction);
-        Push(state, _opaque);
+        Push(state, FormattedText(callee, format, args, isInvariant, instruction));
         _usedThrowOnlyMessages = true;
         return true;
     }
 
-    private void RequireSafeFormat(CilMethod callee, string format, ModelValue?[] args, bool isInvariant, CilInstruction instruction)
+    private ModelValue FormattedText(CilMethod callee, string format, ModelValue?[] args, bool isInvariant, CilInstruction instruction)
     {
         if (!IsSafeCompositeFormat(format, args.Length))
             throw Refuse($"the method {callee.Display} with a format that may fail", instruction);
         foreach (ModelValue? arg in args)
             if (!IsHarmlessFormatArg(arg, isInvariant, instruction))
                 throw Refuse($"the method {callee.Display} with an argument whose text may fail or change state", instruction);
+        // Each can have several places, and each place a width.
+        return NewUnknownText(format.Length + (format.Count(static c => c == '{') * (MostFormatAlignment + (long)args.Select(a => a is null ? 0 : MostOfPart(a)).DefaultIfEmpty().Max())), instruction);
     }
 
     /// <summary>
@@ -449,16 +453,24 @@ internal sealed partial class MethodTranslator
     private bool IsHarmlessFormatArg(ModelValue? arg, bool isInvariant, CilInstruction instruction)
     {
         if (arg is null || arg == _null) return true;
-        if (IsCharacters(arg)) return !CatchesEndOfMemory(instruction) || IsShortText(arg);
-        if (_boxed.TryGetValue(arg, out (ModelValue Value, KnownType Type) boxed))
-            return IsHarmlessFormatType(boxed.Type, isInvariant, allowString: !CatchesEndOfMemory(instruction));
-        if (_boxedNullables.TryGetValue(arg, out KnownType? nullable))
-            return IsHarmlessFormatType(nullable, isInvariant, allowString: !CatchesEndOfMemory(instruction));
-        return false;
+        if (IsCharacters(arg)) return IsShortText(arg) || HasRoomForLong(instruction);
+        if (_boxed.TryGetValue(arg, out (ModelValue Value, KnownType Type) boxed)) return IsHarmlessFormatType(boxed.Type, isInvariant, instruction);
+        return _boxedNullables.TryGetValue(arg, out KnownType? nullable) && IsHarmlessFormatType(nullable, isInvariant, instruction);
     }
 
-    /// <summary>Whether a text stands in the code and is short. A text that the method is given has a name too: that of the parameter.</summary>
-    private static bool IsShortText(ModelValue text) => text is { Operation: ModelOperation.Text, Name.Length: <= MostFormatAlignment };
+    /// <summary>Whether a text that may be of any length can go into another one here. That is so where nobody catches the end of the memory, and a caller that does has to know of it.</summary>
+    private bool HasRoomForLong(CilInstruction instruction)
+    {
+        if (CatchesEndOfMemory(instruction)) return false;
+        RequireRoom(false, AnyText, instruction);
+        return true;
+    }
+
+    private bool IsHarmlessFormatType(KnownType type, bool isInvariant, CilInstruction instruction)
+        => IsHarmlessFormatType(type, isInvariant, allowString: false) || (IsHarmlessFormatType(type, isInvariant, allowString: true) && HasRoomForLong(instruction));
+
+    /// <summary>Whether there is a reason to call a text short. Together with others it may be long: that is asked where it goes into another one.</summary>
+    private bool IsShortText(ModelValue text) => MostOfPart(text) <= MostInShort;
 
     private static bool IsHarmlessFormatType(KnownType type, bool isInvariant, bool allowString)
     {
@@ -467,17 +479,16 @@ internal sealed partial class MethodTranslator
         if (type.Element is not null || type.Assembly?.Name != "System.Private.CoreLib") return false;
         return type.Assembly.NameOf(type.Handle) switch
         {
-            "System.Boolean" or "System.Char"
-                or "System.Byte" or "System.SByte" or "System.Int16" or "System.UInt16"
-                or "System.Int32" or "System.UInt32" or "System.Int64" or "System.UInt64"
-                or "System.IntPtr" or "System.UIntPtr" or "System.Int128" or "System.UInt128"
-                or "System.Half" or "System.Single" or "System.Double" or "System.Decimal"
-                or "System.TimeSpan" => true,
             "System.String" => allowString,
             "System.DateTime" or "System.DateOnly" or "System.TimeOnly" or "System.DateTimeOffset" => isInvariant,
-            _ => false,
+            var name => WrittenShort.Contains(name),
         };
     }
+
+    /// <summary>The types of .NET of which a value is written with few characters.</summary>
+    private static readonly HashSet<string> WrittenShort = ["System.Boolean", "System.Char", "System.Byte", "System.SByte", "System.Int16", "System.UInt16", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64",
+        "System.IntPtr", "System.UIntPtr", "System.Int128", "System.UInt128", "System.Half", "System.Single", "System.Double", "System.Decimal", "System.TimeSpan", "System.DateTime", "System.DateOnly", "System.TimeOnly",
+        "System.DateTimeOffset"];
 
     // ---- DefaultInterpolatedStringHandler -------------------------------------------------
 
@@ -488,6 +499,8 @@ internal sealed partial class MethodTranslator
             return false;
         bool isInvariant = ReadHandlerCtorArgs(constructor, instruction, state);
         Push(state, isInvariant ? _begunInvariantText : _begunMessage);
+        // The two numbers are small.
+        NeedsNoRoom();
         _usedThrowOnlyMessages = true;
         return true;
     }
@@ -496,6 +509,7 @@ internal sealed partial class MethodTranslator
     {
         if (!IsInterpolatedStringHandler(_localTypes[localIndex]) || (value != _begunInvariantText && value != _begunMessage)) return false;
         (state.MessageHandlers ??= [])[_parameters.Count + localIndex] = value == _begunInvariantText;
+        state.Written = state.Written.SetItem(_parameters.Count + localIndex, 0);
         return true;
     }
 
@@ -524,7 +538,7 @@ internal sealed partial class MethodTranslator
         if (handlerAddr.Place is not { Path.IsEmpty: true } place || state.MessageHandlers is null || !state.MessageHandlers.ContainsKey(place.Variable))
             throw Refuse("System.String.Create with an interpolated string handler that is not known", instruction);
         state.MessageHandlers.Remove(place.Variable);
-        Push(state, _opaque);
+        Push(state, Finish(state, place.Variable, instruction));
         _usedThrowOnlyMessages = true;
         return true;
     }
@@ -541,6 +555,7 @@ internal sealed partial class MethodTranslator
                 || !IsInterpolatedStringHandler(_localTypes[local.Variable - _parameters.Count]))
                 throw Refuse($"the method {callee.Display}", instruction);
             (state.MessageHandlers ??= [])[local.Variable] = isInvariant;
+            state.Written = state.Written.SetItem(local.Variable, 0);
             _usedThrowOnlyMessages = true;
             return true;
         }
@@ -554,8 +569,9 @@ internal sealed partial class MethodTranslator
             // AppendLiteral calls value.TryCopyTo(...) and throws NullReferenceException on null.
             if (!IsCharacters(text) || (place is not null ? Known(_values.IsNull(text), place) : _values.IsNull(text)) != _values.False)
                 throw Refuse($"the method {callee.Display} with a text that may be null", instruction);
-            if (CatchesEndOfMemory(instruction) && !IsShortText(text))
+            if (!IsShortText(text) && !HasRoomForLong(instruction))
                 throw Refuse($"the method {callee.Display}", instruction);
+            AddTo(state, local.Variable, MostOfPart(text), instruction);
             _usedThrowOnlyMessages = true;
             return true;
         }
@@ -565,8 +581,9 @@ internal sealed partial class MethodTranslator
             ModelValue handlerAddr = Pop(state, instruction);
             if (handlerAddr.Place is not { Path.IsEmpty: true } local || state.MessageHandlers is null || !state.MessageHandlers.ContainsKey(local.Variable))
                 throw Refuse($"the method {callee.Display}", instruction);
+            ModelValue text = Finish(state, local.Variable, instruction);
             if (callee.Name == "ToStringAndClear") state.MessageHandlers.Remove(local.Variable);
-            Push(state, _opaque);
+            Push(state, text);
             _usedThrowOnlyMessages = true;
             return true;
         }
@@ -601,16 +618,17 @@ internal sealed partial class MethodTranslator
             CilType valueType = callee.TypeArguments.Count == 1 ? callee.TypeArguments[0] : types[0];
             bool ok;
             if (valueType.Is(PrimitiveTypeCode.String))
-                ok = (formatted == _null || IsCharacters(formatted) || IsAnyText(formatted)) && (!CatchesEndOfMemory(instruction) || IsShortText(formatted));
+                ok = (formatted == _null || IsCharacters(formatted) || IsAnyText(formatted)) && (IsShortText(formatted) || HasRoomForLong(instruction));
             else if (CodeTypes.ElementOfSpan(valueType) is { } spanElem && spanElem.Is(PrimitiveTypeCode.Char))
-                ok = !CatchesEndOfMemory(instruction);
+                ok = HasRoomForLong(instruction);
             else if (valueType.Is(PrimitiveTypeCode.Object))
                 ok = IsHarmlessFormatArg(formatted, isInvariant, instruction);
             else
-                ok = KnownType.TryFrom(_assembly, valueType) is { } known && IsHarmlessFormatType(known, isInvariant, allowString: !CatchesEndOfMemory(instruction));
+                ok = KnownType.TryFrom(_assembly, valueType) is { } known && IsHarmlessFormatType(known, isInvariant, instruction);
 
             if (!ok)
                 throw Refuse($"the text of a value of the type {valueType.Text}", instruction);
+            AddTo(state, local.Variable, CodeTypes.ElementOfSpan(valueType) is null ? MostOfPart(formatted, valueType) + MostFormatAlignment : Long, instruction);
             _usedThrowOnlyMessages = true;
             return true;
         }

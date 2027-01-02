@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Buffers.Binary;
+using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -12,6 +15,8 @@ using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
 using Diesis.Cli;
 using Xunit;
 
@@ -624,6 +629,85 @@ public sealed class HandWrittenCodeTests
             Assert.Equal([0, 0x20001, 4, 3], given);
         });
 
+    /// <summary>The types with methods that the translator knows by their names.</summary>
+    private static readonly Type[] Known =
+    [
+        typeof(string), typeof(char), typeof(object), typeof(Array), typeof(Math), typeof(decimal), typeof(DateTime), typeof(TimeSpan), typeof(Enum), typeof(Type), typeof(Path), typeof(StringComparer), typeof(MemoryExtensions),
+        typeof(Enumerable), typeof(BitOperations), typeof(BigInteger), typeof(BinaryPrimitives), typeof(Ascii), typeof(RuntimeHelpers), typeof(ArgumentNullException), typeof(ArgumentOutOfRangeException), typeof(CultureInfo),
+        typeof(DefaultInterpolatedStringHandler), typeof(int), typeof(double), typeof(Int128), typeof(int?), typeof(Span<char>), typeof(ReadOnlySpan<char>), typeof(Memory<int>), typeof(List<string>), typeof(Dictionary<string, int>),
+        typeof(HashSet<string>), typeof(IEnumerable<int>), typeof(IEnumerator), typeof(IComparer<string>), typeof(Comparer<string>), typeof(EqualityComparer<string>), typeof(Func<string, int>),
+    ];
+
+    /// <summary>A call for which too little is on the stack is no code that .NET runs. Whoever reads a file has to say so for every method, before he looks at what it is given.</summary>
+    [Fact]
+    public void A_call_without_all_that_it_takes_is_refused()
+    {
+        const int Parts = 4;
+        var calls = new List<string>();
+        Check(module =>
+        {
+            TypeBuilder[] users = [.. Enumerable.Range(0, Parts).Select(i => module.DefineType($"User{i}", OnlyShared))];
+            // Of several that differ in the types of what they take only, one is enough.
+            foreach (MethodBase method in Known.SelectMany(static t => t.GetMethods().Cast<MethodBase>().Concat(t.GetConstructors())).DistinctBy(static m => (m.DeclaringType, m.Name, m.GetParameters().Length)).Select(Closed).OfType<MethodBase>())
+            {
+                Type owner = method.DeclaringType!;
+                Type[] takes = [.. method.IsStatic || method.IsConstructor ? [] : (Type[])[owner.IsValueType ? owner.MakeByRefType() : owner], .. method.GetParameters().Select(static p => p.ParameterType)];
+                object call = method is ConstructorInfo made ? (OpCodes.Newobj, made) : (method.IsVirtual && !owner.IsValueType ? OpCodes.Callvirt : OpCodes.Call, (MethodInfo)method);
+                bool gives = method is not MethodInfo { ReturnType: var type } || type != typeof(void);
+                // Nothing is there, or only the last value is missing.
+                foreach (int there in new[] { 0, takes.Length - 1 }.Where(n => n >= 0 && n < takes.Length).Distinct())
+                {
+                    Method(users[calls.Count % Parts], $"Call{calls.Count}", Shared, typeof(void), takes[..there], [.. Enumerable.Range(0, there).Select(static i => (object)(OpCodes.Ldarg, i)), call, .. gives ? [OpCodes.Pop] : (object[])[]]);
+                    calls.Add($"{owner}: {method} with {there}");
+                }
+            }
+            foreach (TypeBuilder user in users) user.CreateType();
+        }, (path, loaded) =>
+        {
+            var wrong = new ConcurrentBag<string>();
+            Parallel.For(0, Parts, part =>
+            {
+                using CodeLibrary library = CodeLibrary.Beside(path);
+                foreach (CilMethod method in CodeModels.Find(library.Open(path), $"User{part}"))
+                {
+                    string ends = "a model";
+                    try
+                    {
+                        _ = new CodeModels().Add(method);
+                    }
+                    catch (NotModeledException)
+                    {
+                        continue;
+                    }
+                    catch (Exception problem)
+                    {
+                        ends = problem.GetType().Name;
+                    }
+                    wrong.Add($"{calls[int.Parse(method.Name.AsSpan(4), CultureInfo.InvariantCulture)]}: {ends}");
+                }
+            });
+            Assert.True(calls.Count > 1000, $"only {calls.Count} calls");
+            Assert.True(wrong.IsEmpty, string.Join('\n', wrong.Order(StringComparer.Ordinal)));
+        });
+
+        static MethodBase? Closed(MethodBase method)
+        {
+            if (!method.IsGenericMethodDefinition) return method;
+            foreach (Type type in (Type[])[typeof(int), typeof(string), typeof(char)])
+            {
+                try
+                {
+                    return ((MethodInfo)method).MakeGenericMethod([.. method.GetGenericArguments().Select(_ => type)]);
+                }
+                catch (ArgumentException)
+                {
+                    // It asks for another type.
+                }
+            }
+            return null;
+        }
+    }
+
     /// <summary>
     /// The compiler makes a number small enough for its type before anybody takes it, and CIL can hand over 256 for a <c>byte</c>. A method that is called finds the lower bits of it. The model has to say the same, also of a
     /// method of .NET that has a model of its own, or there is none.
@@ -1149,6 +1233,70 @@ public sealed class HandWrittenCodeTests
             Exception? thrown = Record.Exception(() => Activator.CreateInstance(loaded.GetType("User")!, 3));
             if (what == "shows") Assert.IsType<NullReferenceException>(Assert.IsType<TargetInvocationException>(thrown).InnerException);
             else Assert.Null(thrown);
+        });
+
+    /// <summary>A name of an enum has no more than 1,023 characters in C#, and as many as one likes in CIL. In code, such a value is a number, which is short.</summary>
+    [Theory]
+    [InlineData(20, null)]
+    [InlineData((1 << 20) + 1, "a new text of any length where the end of the memory is caught")]
+    public void A_number_is_as_long_as_the_enum_with_which_it_is_written(int length, string? construct)
+        => Check(module =>
+        {
+            EnumBuilder names = module.DefineEnum("Names", TypeAttributes.Public, typeof(int));
+            names.DefineLiteral(new string('n', length), 1);
+            Type created = names.CreateType();
+            MethodInfo append = typeof(DefaultInterpolatedStringHandler).GetMethods().Single(static m => m is { Name: "AppendFormatted", IsGenericMethodDefinition: true } && m.GetParameters().Length == 1).MakeGenericMethod(created);
+
+            TypeBuilder fault = module.DefineType("Fault", TypeAttributes.Public | TypeAttributes.Sealed, typeof(Exception));
+            ConstructorBuilder constructor = fault.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+            ILGenerator code = constructor.GetILGenerator();
+            LocalBuilder text = code.DeclareLocal(typeof(DefaultInterpolatedStringHandler));
+            code.Emit(OpCodes.Ldarg_0);
+            WriteName(code, text, OpCodes.Ldarg_1);
+            code.Emit(OpCodes.Call, typeof(Exception).GetConstructor([typeof(string)])!);
+            code.Emit(OpCodes.Ret);
+            fault.CreateType();
+
+            TypeBuilder user = module.DefineType("User", OnlyShared);
+            Catch("Use", code =>
+            {
+                WriteName(code, code.DeclareLocal(typeof(DefaultInterpolatedStringHandler)), OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Newobj, typeof(ArgumentException).GetConstructor([typeof(string)])!);
+            });
+            Catch("UseInAnException", code =>
+            {
+                code.Emit(OpCodes.Ldarg_0);
+                code.Emit(OpCodes.Newobj, constructor);
+            });
+            user.CreateType();
+
+            void WriteName(ILGenerator code, LocalBuilder text, OpCode number)
+                => Write(code, [(OpCodes.Ldloca, text), OpCodes.Ldc_I4_0, OpCodes.Ldc_I4_1, (OpCodes.Call, typeof(DefaultInterpolatedStringHandler).GetConstructor([typeof(int), typeof(int)])!),
+                    (OpCodes.Ldloca, text), number, (OpCodes.Call, append), (OpCodes.Ldloca, text), (OpCodes.Call, typeof(DefaultInterpolatedStringHandler).GetMethod("ToStringAndClear")!)]);
+
+            void Catch(string name, Action<ILGenerator> make)
+            {
+                ILGenerator code = user.DefineMethod(name, Shared, typeof(int), [typeof(int)]).GetILGenerator();
+                LocalBuilder result = code.DeclareLocal(typeof(int));
+                code.BeginExceptionBlock();
+                make(code);
+                code.Emit(OpCodes.Throw);
+                foreach ((Type type, OpCode number) in ((Type, OpCode)[])[(typeof(OutOfMemoryException), OpCodes.Ldc_I4_2), (typeof(Exception), OpCodes.Ldc_I4_1)])
+                {
+                    code.BeginCatchBlock(type);
+                    Write(code, [OpCodes.Pop, number, (OpCodes.Stloc, result)]);
+                }
+                code.EndExceptionBlock();
+                Write(code, [(OpCodes.Ldloc, result), OpCodes.Ret]);
+            }
+        }, (path, loaded) =>
+        {
+            foreach (string method in (string[])["Use", "UseInAnException"])
+            {
+                Assert.Equal(1, Run(loaded, method, 1));
+                if (construct is null) Assert.NotEmpty(CompiledCodeTests.ModelsOf(path, "User." + method).Methods);
+                else Assert.Equal(construct, Reason(path, "User." + method));
+            }
         });
 
     private static MethodBuilder Method(TypeBuilder type, string name, MethodAttributes attributes, Type gives, Type[] takes, params object[] code)

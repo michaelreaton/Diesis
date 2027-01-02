@@ -400,7 +400,7 @@ internal sealed partial class MethodTranslator
         {
             // Fall back to opaque for values that are only forwarded to error messages or exceptions.
         }
-        Push(state, _opaque);
+        Push(state, _unknown.OfAnyLength());
     }
 
     private bool UnboxValue(CilInstruction instruction, CodeState state, ref StepPlace? place)
@@ -431,7 +431,7 @@ internal sealed partial class MethodTranslator
         {
             if (given[i] is not { } arg || !_knownTypes.TryGetValue(arg, out KnownType? known)) continue;
             types.Add(new CodeTypeArgument(i - before, known));
-            given[i] = _opaque;
+            given[i] = _unknown.OfAnyLength();
         }
         return new CilMethod(callee.Assembly, callee.Handle, callee.Context, callee.Functions, callee.Initializer, types);
     }
