@@ -72,6 +72,7 @@ internal static class CompareCommand
 
         ComparisonReport? found = null;
         string? refused = null;
+        Exception? unread = null;
         int exit = QuietCheck.Run(options.NewPath, options.Jobs, options.Shared.MemoryLimitBytes, (file, checker, budget) =>
         {
             try
@@ -82,10 +83,15 @@ internal static class CompareCommand
             {
                 refused = ex.Message;
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                unread = ex;
+            }
         });
         report = found;
         refusal = refused;
         if (exit != CheckExport.ExitAccepted) return exit;
+        if (unread is not null) return CheckExport.ReportNoInput(options.OldPath, unread, Console.Error);
         if (refused is not null) return CheckExport.ExitRefused;
         return found is not null ? exit : throw new InvalidOperationException("The check accepted the file and nothing was compared.");
     }

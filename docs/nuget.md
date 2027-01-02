@@ -184,18 +184,18 @@ source can make a tactic choose another proof.
 
 ## How fast is it?
 
-**Diesis 2.1.0 placed 5th of 44** in the
-[1 January 2027 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/53063831643).
-It accepted every valid proof and rejected every invalid one. These results
+**Diesis 2.3.0 placed 5th of 45** in the
+[2 January 2027 Lean Kernel Arena results](https://github.com/leanprover/lean-kernel-arena/actions/runs/53223709733).
+It gave no wrong verdict. It declined one test from a version of Lean newer than 4.38.0-rc1. These results
 include startup on Lean 4.38.0-rc1 with eight workers. The Arena runs a native
 build of the same source. These tools run on the .NET runtime, which needs more
 time to start.
 
 | Export | Retired instructions | Virtual CPU time | Wall time | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| Init.Prelude | 118,231,822 | 20 ms | 114 ms | 75.5 MiB |
-| Init | 5,790,354,770 | 0.97 s | 0.97 s | 2.07 GiB |
-| Mathlib | 83,246,225,281 | 13.87 s | 13.32 s | 8.91 GiB |
+| Init.Prelude | 114,888,891 | 19 ms | 114 ms | 71.8 MiB |
+| Init | 5,456,892,650 | 0.91 s | 0.92 s | 1.90 GiB |
+| Mathlib | 77,849,479,830 | 12.97 s | 13.58 s | 7.86 GiB |
 
 The [Arena](https://arena.lean-lang.org/) ranks checkers by correctness
 first, then by Mathlib instructions. It calculates virtual CPU time at

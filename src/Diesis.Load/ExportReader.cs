@@ -213,16 +213,32 @@ public sealed class ExportReader
             : new ExprArena(_levels, blockShift: _options.SmallBlocks ? 12 : 18, resourceBudget: _options.ResourceBudget);
     }
 
+    /// <summary>Reads the export at the path. One that <c>gzip</c> compressed is unpacked on the way.</summary>
+    /// <exception cref="IOException">The file could not be read, or it is compressed and damaged.</exception>
     public static ExportFile ReadFile(string path, ExportReaderOptions? options = null)
     {
-        using FileStream fs = File.OpenRead(path);
-        return new ExportReader(options).Read(fs);
+        using Stream file = CompressedExport.Open(path);
+        return new ExportReader(options).Read(file);
     }
 
     public ExportFile Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        if (stream is not CompressedExport compressed) return ReadText(stream);
+        try
+        {
+            return ReadText(stream);
+        }
+        catch (ExportFormatException)
+        {
+            // A damaged file gets no verdict, not even that its text is wrong.
+            compressed.ReadToEnd();
+            throw;
+        }
+    }
 
+    private ExportFile ReadText(Stream stream)
+    {
         bool bulkLoad = !_options.InternLoadedNodes && _options.TermTableSlots is null;
         // Where the length of the input is known, the term table is sized from it: see
         // ProjectTerms. In bulk-load mode the main intern table is not populated.
@@ -4785,6 +4801,10 @@ public sealed class ExportReader
         try
         {
             ParseLineCore(line);
+        }
+        catch (JsonException) when (_line == 1 && CompressedExport.IsCompressed(line))
+        {
+            throw Error(ExportErrorCode.Compressed, "It is unpacked once, where it is given as a file. From anywhere else, or if it was compressed twice, unpack it first, as with gzip -d.");
         }
         catch (JsonException ex)
         {

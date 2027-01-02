@@ -4,6 +4,7 @@
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using Diesis.Load;
 
 namespace Diesis.Cli;
 
@@ -20,7 +21,26 @@ internal sealed class HashedExport : ReadOnceStream
         Start();
     }
 
-    public static HashedExport Open(string path) => new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0));
+    /// <summary>Opens the file. If it is compressed, the digest is that of the compressed file, as <c>sha256sum</c> gives it.</summary>
+    /// <param name="lines">What the reader is to read: the file itself, or the text that is compressed in it.</param>
+    public static HashedExport Open(string path, out Stream lines)
+    {
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0);
+        HashedExport? export = null;
+        try
+        {
+            bool isCompressed = CompressedExport.IsCompressed(file);
+            export = new HashedExport(file);
+            lines = isCompressed ? CompressedExport.Of(export, path) : export;
+            return export;
+        }
+        catch
+        {
+            export?.Dispose();
+            file.Dispose();
+            throw;
+        }
+    }
 
     protected override void Take(ReadOnlySpan<byte> piece, long at) => _hash.AppendData(piece);
 
