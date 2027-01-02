@@ -117,6 +117,9 @@ tests needs no Lean.
 
 ### ➜ [Your first proof](proving/docs/first-proof.md), step by step
 
+Would you rather not set anything up? [diesis.dev](https://diesis.dev) runs Diesis for you, as a paid service.
+What is in this repository stays free and complete, under Apache-2.0.
+
 <a id="what-it-can-read"></a>
 
 ### What it can read
