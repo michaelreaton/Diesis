@@ -52,7 +52,9 @@ done
 echo "$header" > "$IN"
 fast
 for old in 0 1 auto native; do
-    CODE=0 DIESIS_ARENA_LATENCY=$old bash scripts/arena-check.sh "$IN" | grep -q '^4.38.0-rc1/native/diesis'
+    # All of it is read: one that stops at the first line can end the script early.
+    said=$(CODE=0 DIESIS_ARENA_LATENCY=$old bash scripts/arena-check.sh "$IN")
+    [[ $said == 4.38.0-rc1/native/diesis* ]]
 done
 
 # Only the checker says what becomes of a file.
