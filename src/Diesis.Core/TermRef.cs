@@ -29,7 +29,7 @@ namespace Diesis;
 /// answer with it instead, so a retention site is safe by construction rather than by discipline.
 /// </para>
 /// </remarks>
-public readonly struct TermRef : IEquatable<TermRef>
+internal readonly struct TermRef : IEquatable<TermRef>
 {
     private readonly ExprId _id;
     private readonly int _epoch;

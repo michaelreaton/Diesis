@@ -5,10 +5,10 @@ using System.Collections.Generic;
 
 namespace Diesis;
 
-public sealed partial class TypeChecker
+internal sealed partial class TypeChecker
 {
     /// <summary>Names the reduction rule that fired, for diagnostics.</summary>
-    public enum ReductionRule
+    internal enum ReductionRule
     {
         Beta,
         Zeta,

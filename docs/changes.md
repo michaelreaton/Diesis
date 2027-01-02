@@ -104,6 +104,15 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
   can be filled like that also in a method with `SkipLocalsInit`.
 - Null in code without `#nullable`, see above. And a call that hands over null, as in `Print(order, null)`, is about a model of the method with a case for it, also where C# says that the parameter is never null.
 
+**The classes of the kernel are no longer public.** The package `Diesis.Kernel` brings `Diesis.Core.dll` and `Diesis.Load.dll` with it, which [are no interface](what-it-checks.md#known-gaps). A C# program that
+used their classes itself could make the kernel call a false statement a theorem: by adding a constant without a check, by taking back terms that a constant still named, with a number that is no term, or by
+declaring something in the middle of a check. That took such a program. A file cannot do it, and `diesis`, the GitHub action, `ProofChecker` and `ProofSession` never did. Now everything that checks, adds or
+withdraws a constant is `internal`. What is still public reads the terms of a file or makes terms, and a test lists all of it. The same holds for `Diesis.Second.dll`: the second kernel always checks the whole file now, and a program cannot make an answer of it by hand. The kernel also refuses such numbers itself now. Reflection and unsafe code get around
+this, as they do in any .NET library. If your program used these classes, `ProofChecker.Check` and `ProofSession.Check` do the same.
+
+**A question to a session can declare a structure.** `question.Structure("Point", ("x", nat), ("y", nat))` adds the type, `Point.mk`, `Point.x`, `Point.y` and the recursor
+([guide](library.md#ask-many-questions-about-one-library)). All other inductive types still have to come from Lean.
+
 **Compressed exports** ([298](https://github.com/michaelreaton/Diesis/issues/298)). `diesis --prove` writes its exports as `.ndjson.gz`, and `diesis --check-export` called such a file "not well formed". Now every command and the library read a
 file that `gzip` compressed, with the verdict that the plain file gets. A damaged file, one that was cut off and several compressed files in a row get no verdict (exit code 66). .NET gives the text of a file that was cut off up to there and reports no error,
 so Diesis reads the frame of the format itself: the compressed part has to end where the checksum begins, and the checksum and the length have to fit. Where a compressed export comes from a pipe or a stream, the answer is DECLINED, with what to do.

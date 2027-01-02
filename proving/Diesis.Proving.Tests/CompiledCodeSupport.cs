@@ -43,7 +43,10 @@ internal static class CompiledCodeSupport
         return context.LoadFromStream(file);
     }
 
-    /// <summary>Checks an export and hands it over with the checker that holds its declarations.</summary>
+    /// <summary>The name of each declaration of a file.</summary>
+    public static IEnumerable<string> NamesIn(ExportFile file) => Enumerable.Range(0, file.Count).Select(d => LeanName.Format(file.Names, file[d].Name));
+
+    /// <summary>Checks an export and hands it over.</summary>
     public static void WithExport(string path, Action<AcceptedExport> then)
     {
         AcceptedExport? export = AcceptedExport.Check(path, () => new GZipStream(File.OpenRead(path), CompressionMode.Decompress), out string reason);
@@ -64,45 +67,6 @@ internal static class CompiledCodeSupport
         thread.Start();
         thread.Join();
         if (failure is not null) ExceptionDispatchInfo.Throw(failure);
-    }
-
-    /// <summary>
-    /// The terms of a file in which a loop can be evaluated: at most so many rounds of it. The library proves that this is the loop itself whenever the
-    /// loop ends within them (<c>Dotnet.loop_of_rounds</c>). A loop that needs more ends as <c>unfinished</c>, which no compiled method gives.
-    /// </summary>
-    public static KernelTerms WithLoopsOfAtMost(int rounds, ExportFile file, TypeChecker checker)
-    {
-        var plain = new KernelTerms(file.Exprs, file.Names);
-        ExprArena e = file.Exprs;
-        ExprId type = e.Sort(e.Levels.Literal(1));
-        ExprId loop = file.Declarations.OfType<ExportedDefinition>().First(d => d.Name == plain.Name("Dotnet.loop")).Type;
-        ExprId limited = e.App(e.App(e.App(plain.Of(LeanTerm.Const("Dotnet.rounds")), e.BVar(1)), e.BVar(0)), plain.Of(LeanSyntax.Nat(rounds)));
-        checker.AddDeclaration(ConstantKind.Definition, plain.Name("Dotnet.loop.evaluated"), [], loop, e.Lam(plain.Name("state"), type, e.Lam(plain.Name("result"), type, limited)));
-        // A method that calls itself has the calls inside each other in place of the rounds (Dotnet.recursion_of_calls).
-        ExprId recursion = file.Declarations.OfType<ExportedDefinition>().First(d => d.Name == plain.Name("Dotnet.recursion")).Type;
-        ExprId calls = e.App(e.App(e.App(plain.Of(LeanTerm.Const("Dotnet.calls")), e.BVar(1)), e.BVar(0)), plain.Of(LeanSyntax.Nat(rounds)));
-        checker.AddDeclaration(ConstantKind.Definition, plain.Name("Dotnet.recursion.evaluated"), [], recursion, e.Lam(plain.Name("given"), type, e.Lam(plain.Name("result"), type, calls)));
-        return new KernelTerms(file.Exprs, file.Names, new Dictionary<string, string> { ["Dotnet.loop"] = "Dotnet.loop.evaluated", ["Dotnet.recursion"] = "Dotnet.recursion.evaluated" });
-    }
-
-    /// <summary>Gives the structures of models to the checker, as Lean does: the type, and a function for each field.</summary>
-    public static void Declare(IEnumerable<LeanStructure> structures, KernelTerms terms, ExportFile file, TypeChecker checker)
-    {
-        foreach (LeanStructure structure in structures)
-        {
-            NameId name = terms.Name(structure.Name);
-            LeanTerm self = LeanTerm.Const(structure.Name);
-            LeanTerm constructor = LeanTerm.Arrow([.. structure.Fields.Select(static f => new LeanBinder(f.Name, f.Type))], self);
-            checker.AddInductive(
-                new InductiveDecl(name, [], file.Exprs.Sort(file.Exprs.Levels.Literal(1)), 0, 0, [new ConstructorDecl(terms.Name(structure.Name + ".mk"), terms.Of(constructor))]),
-                terms.Name(structure.Name + ".rec"));
-            for (int i = 0; i < structure.Fields.Count; i++)
-            {
-                ExprId type = terms.Of(LeanTerm.Arrow([new LeanBinder("self", self)], structure.Fields[i].Type));
-                ExprId reads = file.Exprs.Lam(terms.Name("self"), terms.Of(self), file.Exprs.Proj(name, (uint)i, file.Exprs.BVar(0)));
-                checker.AddDeclaration(ConstantKind.Definition, terms.Name($"{structure.Name}.{structure.Fields[i].Name}"), [], type, reads);
-            }
-        }
     }
 
     // ---- running a method and its model ------------------------------------------------------

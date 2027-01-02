@@ -16,22 +16,22 @@ public static class LeanProfile
 #endif
 #if LEAN_436_0
     public static string Version => "4.36.0";
-    public static string GitHash => "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
+    internal static string GitHash => "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9";
 #elif LEAN_437_0
     public static string Version => "4.37.0";
-    public static string GitHash => "8ace68f13a4e75a6379035dc8cb6366221ca8c1d";
+    internal static string GitHash => "8ace68f13a4e75a6379035dc8cb6366221ca8c1d";
 #elif LEAN_437_1
     public static string Version => "4.37.1";
-    public static string GitHash => "6be762c4573d467cf3159beda61a8e74cc269a36";
+    internal static string GitHash => "6be762c4573d467cf3159beda61a8e74cc269a36";
 #elif LEAN_438_RC1
     public static string Version => "4.38.0-rc1";
-    public static string GitHash => "4b0b4e960f459d46bcc702df65fcda065cba602f";
+    internal static string GitHash => "4b0b4e960f459d46bcc702df65fcda065cba602f";
 #else
 #error Missing Lean kernel profile
 #endif
 
-    public static bool Renovated => Version == "4.38.0-rc1";
-    public static string ExportVersion => Renovated ? "3.2.0" : "3.1.0";
+    internal static bool Renovated => Version == "4.38.0-rc1";
+    internal static string ExportVersion => Renovated ? "3.2.0" : "3.1.0";
 
     /// <summary>
     /// The version that the caller asked for with <c>--lean</c>, or null. src/Diesis.Tool has a kernel for each version, and
@@ -70,17 +70,17 @@ public static class LeanProfile
             or "4.38.0, commit a8ad4dbebef375bdba9a6233afdb8ad52dbb16cd");
 
 #if LEAN_437_0 || LEAN_437_1 || LEAN_438_RC1
-    public static bool PartialStructureEta => true;
+    internal static bool PartialStructureEta => true;
     internal static bool EarlyProofIrrelevance => true;
     /// <summary>
     /// Whether a recursor leaves a proof as it is written. It then never reduces the proof to find
     /// a constructor, and it takes a proof of a structure apart as it does any other value. Lean
     /// 4.36 does the opposite of both.
     /// </summary>
-    public static bool ProofMajorsAsWritten => true;
+    internal static bool ProofMajorsAsWritten => true;
 #else
-    public static bool PartialStructureEta => false;
+    internal static bool PartialStructureEta => false;
     internal static bool EarlyProofIrrelevance => false;
-    public static bool ProofMajorsAsWritten => false;
+    internal static bool ProofMajorsAsWritten => false;
 #endif
 }

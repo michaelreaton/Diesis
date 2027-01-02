@@ -28,8 +28,8 @@ public abstract class SameDefinitionArgumentsTestsBase(ValueKernelClassGuard gua
         public NameTable Names { get; } = new();
         public LevelArena Levels { get; } = new();
         public ExprArena Arena { get; }
-        public Env Env { get; } = new();
-        public TypeChecker Tc { get; }
+        internal Env Env { get; } = new();
+        internal TypeChecker Tc { get; }
 
         public ExprId D { get; }
         public ExprId A { get; }
@@ -72,7 +72,7 @@ public abstract class SameDefinitionArgumentsTestsBase(ValueKernelClassGuard gua
             return C(name);
         }
 
-        public ExprId Def(
+        internal ExprId Def(
             string name, ExprId type, ExprId value, ReducibilityKind reducibility = ReducibilityKind.Regular)
         {
             Tc.AddDeclaration(ConstantKind.Definition, N(name), [], type, value, reducibility);
