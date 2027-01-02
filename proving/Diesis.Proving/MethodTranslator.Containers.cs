@@ -27,7 +27,7 @@ internal sealed partial class MethodTranslator
     {
         if (_givenAway.Contains(place.Variable) && !_staticFields.ContainsValue(place.Variable)) return true;
         for (int i = 0; i < place.Path.Length; i++)
-            if (place.Path[i].Index is not null && TypeIn(place with { Path = place.Path[..(i + 1)] }, state) is not { HoldsReference: false }) return true;
+            if (place.Path[i] is { Index: not null, IsPart: false } && TypeIn(place with { Path = place.Path[..(i + 1)] }, state) is not { HoldsReference: false }) return true;
         return false;
     }
 
@@ -41,7 +41,7 @@ internal sealed partial class MethodTranslator
         ModelType type = content.Type;
         foreach (PlaceStep step in place.Path)
         {
-            if (step.Index is null && !type.IsOptional) type = type.Parts[step.Field].Type;
+            if (step.IsPart || (step.Index is null && !type.IsOptional)) type = step.In(type);
             else if (type.Element is { } element) type = element;
             else return null;
         }

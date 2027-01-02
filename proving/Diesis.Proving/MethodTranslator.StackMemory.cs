@@ -32,6 +32,8 @@ internal sealed partial class MethodTranslator
     {
         if (!_sizes.TryGetValue(Pop(state, instruction), out ulong bytes)) throw Refuse($"the instruction {instruction.Name}", instruction);
         if (!_localsAreZero) throw Refuse("memory that is not cleared", instruction);
+        // Every round takes more of it, until there is none left and .NET ends the program.
+        if (_blocks.IsInAnyLoop(instruction.Offset)) throw Refuse("memory on the stack in a loop", instruction);
         ModelValue memory = _values.Variable(ModelType.Opaque, null);
         _memory.Add(memory, bytes);
         Push(state, memory);

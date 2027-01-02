@@ -197,7 +197,7 @@ public class InterfacesTests
     [Theory]
     [InlineData("SpreadTurned", CheckExport.ExitAccepted, "(steady1 : SteadyProperties \"Diesis.Proving.Tests.IPrices\")")]
     [InlineData("SpreadTurned", CheckExport.ExitAccepted, ", where the properties of every Diesis.Proving.Tests.IPrices, and of the objects that they give, give the same whenever they are asked, from the beginning of the call on, throw nothing and change nothing: ")]
-    [InlineData("SpreadAlways", CheckExport.ExitRejected, "NO: ProposedPrices.Spread(Diesis.Proving.Tests.IPrices { Low = ")]
+    [InlineData("SpreadAlways", CheckExport.ExitRejected, "NO: ProposedPrices.Spread(a Diesis.Proving.Tests.IPrices with Low = ")]
     public void A_proposed_claim_says_that_the_properties_are_steady(string second, int expected, string says)
     {
         (int exit, string text) = ProposeTests.Propose($"{typeof(ProposedPrices).FullName}.Spread", $"{typeof(ProposedPrices).FullName}.{second}", "--claim", "same");

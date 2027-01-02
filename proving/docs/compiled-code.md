@@ -174,7 +174,7 @@ diesis --propose Shop.Tests.dll Shop.Tests.PriceTests.Roundtrip --out Shop.Tests
 
 It says the claim in words and in Lean, looks for three seconds for values that break it, and then tries to prove it, for at most two minutes (`--seconds`). It ends with one of these:
 
-- `NO`, with a call that gives the wrong answer. Nothing is written.
+- `NO`, with a call that gives the wrong answer, as C#. Nothing is written. An object that C# cannot make with these fields, as one whose constructor calculates what it keeps, is told by them: `a Shop.Room with _doors = 0`. None of your constructors may ever make it, for the claim is about every value of the fields.
 - `PROVED`, and the folder has a file with the claim and its proof. `diesis --prove` checks it with both kernels and prints the test.
 - `OPEN`, and the file says what is left, with a `sorry` in the place of the proof.
 
@@ -186,14 +186,24 @@ It can make a claim of these:
 | a test with lambdas that return `bool` and use nothing from outside | The same of each of them |
 | a test that asks with `Assert`, also in a loop over numbers or about numbers that it draws from `Random` | Each question has the wanted answer, for every number between the limits of the loop or the draw |
 | a test that does steps on an object and asks after each of them | No step fails and no question gets the wrong answer, however many steps there are and whatever they draw |
-| two methods with the same parameters and result, which write the same of what they are given (`--claim same`) | They end in the same way: the same result, or the same exception |
+| two methods with the same parameters and result, which write the same of what they are given (`--claim same`) | They end in the same way: the same result and the same in what they write, or the same exception |
 | two methods, of which one takes what the other returns (`--claim back`) | The second one makes of the result what the first one was given |
 | a method over an array or list (`--claim first-part`) | The first part of the input gives the first part of the output |
 
 The types are those of the C# code. An `int` and a `uint` are two, also where both have 32 bits in the model. Only these count as the same: an array, a list, a span, a `Memory` and an interface such as `IEnumerable` with the same elements,
 and two dictionaries with the same content. The sentence names the other type then. Each parameter is compared with the one at the same place, also one that a method does not use. A claim about a method that can be overridden is about that method alone, and says so.
 
-`--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. It is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
+`ref`, `out`, `in` and a plain value are four ways to take something, and each is compared with the same one. The struct that a method is called on is taken like a `ref`. There is one exception: when neither method changes anything that
+it is given, such a struct and what is given with `in` count as a value, since nobody can tell them from a copy. The result of the first method of `--claim back` can go to a second one that takes a value or an `in`, and not to a `ref`.
+
+**What a method changes before it throws** is not in its model, and the caller can see it. So two methods have no claim when one of them may have changed something at the exception and the other one has not. When both change the same
+things, the sentence says that it does not speak of what is in them after an exception.
+
+**A call in the sentence or in an example is C# only where C# takes this very method for it.** When another method has the same name, the arguments come with their types, as in `Shop.IsFree((long)0)`. Where that is not enough, or nobody here knows
+whether it is, the sentence says it in words: `the method Shop.IsFree(int) with 0`.
+
+`--given "0 <= used <= capacity"` is a limit for the arguments, and part of the statement. Several are joined with `&&`, or each has its own `--given`. An input has its name in C#, or the one that the theorem gives it. When a name can mean
+two inputs, the command says so, and `@x` is the one that is `x` in C#. The limit is yours to say: Diesis does not guess it. **Read the claim before you use the proof.** Whether it is what the old
 test meant, only a person can say.
 
 Without help it proves claims about:
@@ -293,7 +303,7 @@ status is 0 when each claim is proved and each assembly is the build that the te
 | `Path.GetFileName`, `GetFileNameWithoutExtension`, `GetExtension`, `HasExtension`, `EndsInDirectorySeparator`, `TrimEndingDirectorySeparator`, `IsPathRooted` and `GetPathRoot` | what .NET does on Linux and macOS, where only `/` separates two names. Some of them have no model [on Windows](#what-you-trust) |
 | a text with values in it, such as `$"{count} of {limit:N0}"`, `"no row " + row`, `row.ToString("X8")` or `string.Create(CultureInfo.InvariantCulture, $"...")` | nothing: what it says depends on the culture. It can become the message of an exception, also of a class of your own, or not be used. A method that gives it back, compares it, stores it in a field or asks for its length is refused. The values can be numbers, also `float`, `double` and `decimal`, `bool`, `char`, enums, texts, and those with a `?`, with a format that .NET has for the type and a width of at most 1024. What stands between the braces is calculated, and can fail. A value of another type, such as an object, a tuple or a `DateTime`, is refused, since writing it runs other code |
 | `T[]` | `Array α`. An index outside is `.throws .indexOutOfRange`. The length is `BitVec.ofNat 32 a.size` |
-| `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `ReadOnlyMemory<T>` over an array or text, and a table such as `ReadOnlySpan<int> t = [3, 5, 7]`, also one of two tables that properties give, as in `isLeap ? Days366 : Days365` | the same `Array α`. Index, `Length`, `IsEmpty`, `Empty`, `foreach`, `Slice` and `[1..3]`, `AsSpan`, `AsMemory`, `Span`, `ToArray`, `ToString` (for `char`), `Clear`, `Fill`, `Reverse`, `CopyTo`, `TryCopyTo`, and the search and comparison methods of `MemoryExtensions` (`IndexOf`, `LastIndexOf`, `Contains`, `StartsWith`, `EndsWith`, `Trim`, `TrimStart`, `TrimEnd`, `IsWhiteSpace`, `SequenceEqual`, `IndexOfAny`, `LastIndexOfAny`, `ContainsAny`, `IndexOfAnyExcept`, `LastIndexOfAnyExcept`, `ContainsAnyExcept`, plus the `StringComparison.Ordinal` text-span overloads) have a model. What is written through a span or memory over a whole array is written to the array. See [below](#spans) |
+| `Span<T>`, `ReadOnlySpan<T>`, `Memory<T>`, `ReadOnlyMemory<T>` over an array or text, and a table such as `ReadOnlySpan<int> t = [3, 5, 7]`, also one of two tables that properties give, as in `isLeap ? Days366 : Days365` | the same `Array α`. Index, `Length`, `IsEmpty`, `Empty`, `foreach`, `Slice` and `[1..3]`, `AsSpan`, `AsMemory`, `Span`, `ToArray`, `ToString` (for `char`), `Clear`, `Fill`, `Reverse`, `CopyTo`, `TryCopyTo`, and the search and comparison methods of `MemoryExtensions` (`IndexOf`, `LastIndexOf`, `Contains`, `StartsWith`, `EndsWith`, `Trim`, `TrimStart`, `TrimEnd`, `IsWhiteSpace`, `SequenceEqual`, `IndexOfAny`, `LastIndexOfAny`, `ContainsAny`, `IndexOfAnyExcept`, `LastIndexOfAnyExcept`, `ContainsAnyExcept`, plus the `StringComparison.Ordinal` text-span overloads) have a model. What is written through a span or memory is written to the array. See [below](#spans) |
 | `BinaryPrimitives` | `ReverseEndianness` (8 to 128 bits), `Read…`, `TryRead…`, `Write…` and `TryWrite…` in little-endian and big-endian order for 16- to 128-bit whole numbers over `byte` spans, with `ArgumentOutOfRangeException` on short spans |
 | `List<T>`; `IReadOnlyList<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | the same `Array α`, with the elements in their order. Index, `Count`, `Add`, `Clear`, `ToArray`, and `foreach` have a model. An index outside is `.throws .argumentOutOfRange` |
 | `Dictionary<K, V>`: `d[key]`, `d[key] = value`, `Add`, `ContainsKey` and `TryGetValue`; `IDictionary<K, V>`, written to by `d[key] = value` only | `Array (K × V)`: the pairs that were written, in their order. The last pair with a key is the one that counts, and `Dotnet.lookup` finds it. The order in which .NET lists them is not in it. A method that looks for a key or writes one, in a dictionary that it is given, has [a condition](#what-a-dictionary-has-for-a-key) |
@@ -380,10 +390,27 @@ that changes something is refused.
 
 ### Spans
 
-A span or `Memory<T>` over all of an array is the array itself in a model, so a write through one is seen through the other. A span or memory over a part of a mutable array is a copy of that part. That is right as long as nothing is written to either
-of them. So a method that takes a part of a mutable array, with `Slice`, `[1..3]`, `AsSpan(start, length)` or `AsMemory(start, length)`, is refused if it also changes an array with elements of that type, itself or in a method that it calls, and also if it
-gives the part back, also inside of something: in a list, an object, a struct or a tuple that is its result or that it was given. It may change an array that it made itself, of which it takes no part and which is in no object, and a part of a `string` or of a constant table never changes. Refused too are a span or memory of objects, `ref Span<T>`, `ref Memory<T>`, a span in a field, a span that is `default`, a parameter that gets another span, as in `rest = rest.Slice(1)`,
-`Memory<T>.Pin`, and searches over elements that are floating-point numbers, `decimal`s, arrays or objects other than texts, or that have an `IEquatable<T>` of their own (or with `SearchValues<T>`, an `IEqualityComparer<T>` other than null and `EqualityComparer<T>.Default`, or any `StringComparison` other than `Ordinal`).
+A span or `Memory<T>` over all of an array is the array itself in a model, so a write through one is seen through the other. One over a part of an array, as `Slice`, `[1..3]`, `AsSpan(start, length)` or `AsMemory(start, length)` give it, is a
+copy of that part when a model can be made that way. It cannot when the method changes an array with elements of that type, itself or in a method that it calls, or when a loop goes on with another part. Then the part is a place in the array: where it
+begins, and how many elements it has. What is written through it is written to the array. Here `Dotnet.copy` puts the bytes of `b` behind those of `a`:
+
+```csharp
+static byte[] Joined(byte[] a, byte[] b) { byte[] both = new byte[a.Length + b.Length]; a.CopyTo(both.AsSpan()); b.CopyTo(both.AsSpan(a.Length)); return both; }
+static int Sum(ReadOnlySpan<int> rest) { int sum = 0; while (rest.Length > 0) { sum += rest[0]; rest = rest[1..]; } return sum; }
+```
+
+A loop can go on with another part of the same array, as `Sum` does: each round hands on where the part begins and how long it is. Two parts of one array may have elements in common. So where a called method needs
+[two places](#two-places-and-not-one), they are refused, unless one begins where the other ends, as `a.AsSpan(0, n)` and `a.AsSpan(n)`. What `Trim`, its relatives and `Path.GetFileName` make of a span is always a copy. So they are refused beside a change of such an array.
+
+Refused is a method that gives a part of an array back, also inside of something: in a list, an object, a struct or a tuple that is its result or that it was given. A part of a `string` can be given back, also when a loop has cut it: nobody can change it.
+Refused too are a loop in which a span is over one array first and over another one
+later, `a.AsSpan(1..3)` and `a.AsSpan(^2)` (`a.AsSpan()[1..3]` has a model), a span or memory of objects, a parameter `ref Span<T>` or `ref Memory<T>`, a span in a field,
+`Memory<T>.Pin`, a write through a `ReadOnlySpan<T>`, for which C# needs `Unsafe` or `MemoryMarshal`, and searches over elements that are floating-point numbers, `decimal`s, arrays or objects other than texts, or that have an `IEquatable<T>` of their own (or with `SearchValues<T>`, an `IEqualityComparer<T>` other than null and `EqualityComparer<T>.Default`, or any `StringComparison` other than `Ordinal`).
+
+An array, a list, a span, a `Memory<T>` and a dictionary are all an array in a model. C# sees to it that none of them stands where another one belongs. In CIL that no C# compiler wrote, an array can stand where a list belongs, and .NET
+reads the one as the other. So Diesis compares the types where a method hands one of the five to another method, puts it into a variable, a field or an array, gives it back or calls something on it. The method is refused unless the types
+are the same or .NET takes the one for the other without a question, as an array for an `IReadOnlyList<T>`. This is not done everywhere yet: an array in a variable for an `IEnumerator<T>`, a span that is put into an `object`, and the
+code of static constructors, of the constructors of exceptions and of the equality of records are not looked at in this way. Proofs about code from a C# compiler do not need it.
 
 A span or memory shows memory that is somewhere else: an array, but also a field of an object (`new Span<int>(ref stock.Count)`), a field of a struct in an array, or the same bytes as numbers of another type (`MemoryMarshal.AsBytes(values)`). So the
 rule for two references holds for it and for everything in which it could lie. A method that writes to one of the two has a model for a caller that gives it two different places, and one [for calls with different places](#two-places-and-not-one).

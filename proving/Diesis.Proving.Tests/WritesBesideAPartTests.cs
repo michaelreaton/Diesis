@@ -57,7 +57,9 @@ public class WritesBesideAPartTests
     [InlineData(nameof(WritesBesideAPart.ThroughAReference))]
     [InlineData(nameof(WritesBesideAPart.InACall))]
     [InlineData(nameof(WritesBesideAPart.WhatACallMade))]
-    public void An_array_that_the_method_made_can_be_written_to_beside_a_part_of_another(string method)
+    public void An_array_that_the_method_made_can_be_written_to_beside_a_part_of_another(string method) => AssertSame(method, 1);
+
+    private static void AssertSame(string method, int leastExceptions)
     {
         using CodeLibrary library = CodeLibrary.Beside(Here);
         var models = new CodeModels();
@@ -72,9 +74,10 @@ public class WritesBesideAPartTests
             Assert.True(runner.Agrees(model, given, result, exception, out string ends), $"{method}({string.Join(", ", input)}): model {ends}, .NET {exception ?? result?.ToString()}");
             if (exception is null) gave++; else threw++;
         }
-        Assert.True(gave > 20 && threw > 0, $"{gave} runs with a result, {threw} with an exception");
+        Assert.True(gave > 20 && threw >= leastExceptions, $"{gave} runs with a result, {threw} with an exception");
     }
 
+    /// <summary>When the array of the part is written to as well, the part is a place in it.</summary>
     [Theory]
     [InlineData(nameof(WritesBesideAPart.BehindThePart))]
     [InlineData(nameof(WritesBesideAPart.BeforeThePart))]
@@ -82,13 +85,17 @@ public class WritesBesideAPartTests
     [InlineData(nameof(WritesBesideAPart.ThroughAnotherName))]
     [InlineData(nameof(WritesBesideAPart.ThroughAReferenceToIt))]
     [InlineData(nameof(WritesBesideAPart.ThroughAMemory))]
-    [InlineData(nameof(WritesBesideAPart.ThroughAnObject))]
     [InlineData(nameof(WritesBesideAPart.AfterTheObjectLetItGo))]
+    public void A_write_that_a_part_can_see_is_seen_there(string method) => AssertSame(method, 0);
+
+    /// <summary>A called method may have given the object another array.</summary>
+    [Theory]
+    [InlineData(nameof(WritesBesideAPart.ThroughAnObject))]
     [InlineData(nameof(WritesBesideAPart.OfAnObject))]
-    public void A_write_that_a_part_could_see_is_refused(string method)
+    public void A_write_in_a_call_that_a_part_may_see_is_refused(string method)
     {
         using CodeLibrary library = CodeLibrary.Beside(Here);
         CilMethod found = Find(library, method);
-        Assert.Equal("a part of an array in a method that changes such an array", Assert.Throws<NotModeledException>(() => new CodeModels().Add(found)).Construct);
+        Assert.Equal("an array or object that a call may have replaced", Assert.Throws<NotModeledException>(() => new CodeModels().Add(found)).Construct);
     }
 }

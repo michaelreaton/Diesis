@@ -166,8 +166,6 @@ theorem usePins_right (right : Right C K P m) (hP : (fun i => P[i]?) = program) 
   simp only [Outcome.bind_ifReturns]
   refine Outcome.ifReturns_mono (take_ok right.marks i) ?_
   rintro _ ⟨rfl, v, is⟩
-  refine ite_ok (fun _ => ?_) fun _ => trivial
-  simp only [Outcome.bind_ifReturns]
   refine Outcome.ifReturns_mono (run_gives right (vs := [v]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with
@@ -198,13 +196,9 @@ theorem declare_right (right : Right C K P m) (hP : (fun i => P[i]?) = program) 
   obtain ⟨E, pins, ds, a, r, hp, no⟩ := accepted
   unfold Compiled.Diesis.Largo.Machine.Declare
   refine ite_ok (fun _ => trivial) fun some => ?_
-  refine ite_ok (fun _ => ?_) fun _ => trivial
-  refine ite_ok (fun _ => ?_) fun _ => trivial
   simp only [Outcome.bind_ifReturns]
   refine Outcome.ifReturns_mono (take_ok right.marks i) ?_
   rintro _ ⟨rfl, v, is⟩
-  refine ite_ok (fun _ => ?_) fun _ => trivial
-  simp only [Outcome.bind_ifReturns]
   refine Outcome.ifReturns_mono (run_gives right (vs := [enc pins, enc E, v]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with
@@ -242,7 +236,7 @@ theorem stores_right (right : Right C K P m) (hP : (fun i => P[i]?) = program) {
   rw [Outcome.bind_ifReturns]
   refine Outcome.ifReturns_mono (take_ok right.marks i) ?_
   rintro i ⟨rfl, v, is⟩
-  extract_lets v1 next1
+  extract_lets next1
   suffices other : (next1).ifReturns fun x => Keeps C K P m x.2 ∧ (x.1 = true → ∃ d : Declaration, Is m._runner._trees (enc d) i ∧ Machine.Stored E d) by
     refine ite_ok (fun _ => other) fun pos => ?_
     have pos : i.toNat < 2 ^ 31 := by rw [slt_zero] at pos; simpa using pos
@@ -252,14 +246,12 @@ theorem stores_right (right : Right C K P m) (hP : (fun i => P[i]?) = program) {
     obtain ⟨d, F, there, here, stored⟩ := right.adopted i pos (has yes)
     cases Machine.enc_inj.mp (At.same here a)
     exact ⟨d, there, stored⟩
-  refine ite_ok (fun _ => ?_) fun _ => trivial
-  refine ite_ok (fun _ => ?_) fun _ => trivial
-  simp only [Outcome.bind_ifReturns]
-  refine Outcome.ifReturns_mono (run_gives right (vs := [enc E, v]) ?_ (by simp [v1]) (by simp [v1])) ?_
+  simp only [next1, Outcome.bind_ifReturns]
+  refine Outcome.ifReturns_mono (run_gives right (vs := [enc E, v]) ?_ rfl (by simp)) ?_
   · intro j h
     match j, h with
-    | 0, _ => exact ⟨_, by simp [v1], a⟩
-    | 1, _ => exact ⟨_, by simp [v1], is⟩
+    | 0, _ => exact ⟨_, by simp, a⟩
+    | 1, _ => exact ⟨_, by simp, is⟩
   rintro ⟨x, r'⟩ ⟨w, isw, ⟨b, fb, g⟩, grows, fixed, tables⟩
   have : b = Machine.code_2 := by
     have e : P[2]? = program 2 := congrFun hP 2

@@ -391,7 +391,7 @@ public sealed class HandWrittenCodeTests
         }, (path, _) =>
         {
             if (type.IsArray) Assert.Contains("Option.none", CompiledCodeTests.ModelsOf(path, "User.None").Write(), StringComparison.Ordinal);
-            else Assert.Equal("a result that is null", Reason(path, "User.None"));
+            else Assert.Equal("a value of another type than its variable", Reason(path, "User.None"));
         });
 
     /// <summary>A module with the name of the one that is written. What stands in it is found by the name that is meant for other assemblies.</summary>
@@ -418,7 +418,7 @@ public sealed class HandWrittenCodeTests
             MethodInfo SortOf(Type type) => type.GetMethods().Single(static m => m.Name == "Sort" && m.GetGenericArguments().Length == 1 && m.GetParameters().Length == 1).MakeGenericMethod(sorted);
         }, (path, loaded) =>
         {
-            Assert.Equal("a value of another type than its place", Reason(path, "User.Use"));
+            Assert.Equal("a value of another type than its variable", Reason(path, "User.Use"));
             if (elements != typeof(int) || isOfSpan) return;
             int[] given = [2, 1, 4, 3];
             loaded.GetType("User")!.GetMethod("Use")!.Invoke(null, [given]);
@@ -731,8 +731,8 @@ public sealed class HandWrittenCodeTests
             user.CreateType();
         }, (path, loaded) =>
         {
-            foreach (string name in (string[])["Wide", "Text", "Exact", "Root", "OnNull"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
-            foreach (string name in (string[])["OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("arithmetic with objects", Reason(path, "User." + name));
+            foreach (string name in (string[])["Text", "Exact", "Root"]) Assert.Equal("a value of another type than its place", Reason(path, "User." + name));
+            foreach (string name in (string[])["Wide", "OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"]) Assert.Equal("a value of another type than its variable", Reason(path, "User." + name));
             // On x64 .NET refuses the three numbers that are made of an Int128 as well. On Arm64 it runs them, so what they give depends on the processor.
             foreach (string name in (string[])["OnNull", "OfAStruct", "OfAStructShort", "OfAStructUnsigned"])
             {
@@ -875,7 +875,7 @@ public sealed class HandWrittenCodeTests
         return method;
     }
 
-    private static void Write(ILGenerator code, IEnumerable<object> instructions)
+    internal static void Write(ILGenerator code, IEnumerable<object> instructions)
     {
         foreach (object one in instructions)
         {
@@ -909,6 +909,56 @@ public sealed class HandWrittenCodeTests
             return problem.InnerException!.GetType();
         }
     }
+
+    /// <summary>C# has no call for a method with a name that it cannot write, and none for one of two that differ only in what they give. A property that is read with a list has one only where it is that of the whole type.</summary>
+    [Fact]
+    public void What_CSharp_cannot_name_is_told_in_words()
+        => Check(module =>
+        {
+            TypeBuilder box = module.DefineType("Box", TypeAttributes.Public | TypeAttributes.Sealed);
+            FieldBuilder field = box.DefineField("a b", typeof(int), FieldAttributes.Public);
+            box.DefineDefaultConstructor(MethodAttributes.Public);
+            box.CreateType();
+            // C# can name this one, with a sign before it.
+            TypeBuilder word = module.DefineType("class", TypeAttributes.Public | TypeAttributes.Sealed);
+            FieldBuilder number = word.DefineField("X", typeof(int), FieldAttributes.Public);
+            word.DefineDefaultConstructor(MethodAttributes.Public);
+            word.CreateType();
+            // A parameter without a name gets one from us, and not that of a type or of a namespace.
+            TypeBuilder[] named = [module.DefineType("argument1", TypeAttributes.Public | TypeAttributes.Sealed), module.DefineType("argument2.Thing", TypeAttributes.Public | TypeAttributes.Sealed)];
+            FieldBuilder[] fields = [.. named.Select(static t => t.DefineField("X", typeof(int), FieldAttributes.Public))];
+            foreach (TypeBuilder one in named)
+            {
+                one.DefineDefaultConstructor(MethodAttributes.Public);
+                one.CreateType();
+            }
+            TypeBuilder odd = module.DefineType("Odd", OnlyShared);
+            Method(odd, "Once", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "Twice", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "Twice", Shared, typeof(uint), [typeof(int)], OpCodes.Ldarg_0);
+            Method(odd, "c d", Shared, typeof(int), [typeof(int)], OpCodes.Ldarg_0);
+            odd.DefineProperty("e f", PropertyAttributes.None, typeof(int), []).SetGetMethod(Method(odd, "get_e f", Shared | MethodAttributes.SpecialName, typeof(int), [], OpCodes.Ldc_I4_1));
+            odd.DefineProperty("At", PropertyAttributes.None, typeof(int), [typeof(int)]).SetGetMethod(Method(odd, "get_At", Shared | MethodAttributes.SpecialName, typeof(int), [typeof(int)], OpCodes.Ldarg_0));
+            Method(odd, "IsNotZero", Shared, typeof(bool), [box], OpCodes.Ldarg_0, (OpCodes.Ldfld, field), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            Method(odd, "HasX", Shared, typeof(bool), [word], OpCodes.Ldarg_0, (OpCodes.Ldfld, number), OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            Method(odd, "HasBoth", Shared, typeof(bool), named, OpCodes.Ldarg_0, (OpCodes.Ldfld, fields[0]), OpCodes.Ldarg_1, (OpCodes.Ldfld, fields[1]), OpCodes.Or, OpCodes.Ldc_I4_0, OpCodes.Cgt_Un);
+            odd.CreateType();
+        }, (path, _) =>
+        {
+            using (CodeLibrary library = CodeLibrary.Beside(path))
+            {
+                CodeAssembly own = library.Open(path);
+                Assert.Equal([("Once", "Odd.Once(x)"), ("Twice", null), ("Twice", null), ("c d", null), ("get_e f", null), ("get_At", null), ("IsNotZero", "Odd.IsNotZero(x)"), ("HasX", "Odd.HasX(x)"), ("HasBoth", "Odd.HasBoth(x, x)")],
+                    CodeModels.Find(own, "Odd").Select(static m => (m.Name, CallText.Of(m, [.. m.Parameters.Select(static _ => "x")]))));
+            }
+            foreach ((string method, string says) in ((string, string)[])[("Odd.IsNotZero", "NO: Odd.IsNotZero(a Box with a b = 0) returns false"), ("Odd.HasX", "NO: Odd.HasX(new @class { X = 0 }) returns false"),
+                ("Odd.HasBoth", "For every argument1 argument1_, argument2.Thing argument2_: Odd.HasBoth(argument1_, argument2_) returns true.")])
+            {
+                var text = new StringWriter();
+                Assert.Equal(CheckExport.ExitRejected, ConsoleOfTest.Run(() => ProposeCommand.Run([path, method], static (_, run) => run()), text, both: true));
+                Assert.Contains(says, text.ToString(), StringComparison.Ordinal);
+            }
+        });
 
     private static string Reason(string path, string method) => Assert.Throws<NotModeledException>(() => CompiledCodeTests.ModelsOf(path, method)).Construct;
 
