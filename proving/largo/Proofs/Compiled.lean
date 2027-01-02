@@ -1294,10 +1294,8 @@ def Compiled.Diesis.Largo.TreeTable.Reserve (self : Compiled.Diesis.Largo.TreeTa
     if v2.slt v1 then
       let v3 : BitVec 32 := v2 * 2#32
       if v3.slt 0#32 then .throws .overflow
-      else
-        let v4 : Array (BitVec 32) := Array.replicate v3.toNat 0#32
-        if (BitVec.ofNat 32 v4.size).ult v2 then .throws .argument
-        else next1 (Dotnet.copy self._cells (0#32).toNat v4 (0#32).toNat v2.toNat)
+      else if v3.ult v2 then .throws .argument
+      else next1 (Dotnet.copy self._cells (0#32).toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v2.toNat)
     else next1 self._cells
 
 /-- One round of loop 1.1 in `void Diesis.Largo.TreeTable.MakeRoom()` -/
@@ -1329,9 +1327,8 @@ def Compiled.Diesis.Largo.TreeTable.MakeRoom (self : Compiled.Diesis.Largo.TreeT
   let v1 : BitVec 32 := BitVec.ofNat 32 self._slots.size * 2#32
   if v1.slt 0#32 then .throws .overflow
   else
-    let v2 : Array (BitVec 64) := Array.replicate v1.toNat 0#64
     Dotnet.loop (fun (s : BitVec 32 × Array (BitVec 64)) =>
-       Compiled.Diesis.Largo.TreeTable.MakeRoom.loop1 self._slots self._cells self._end self._count self._large (BitVec.ofNat 32 v2.size - 1#32) s.1 s.2) (0#32, v2)
+       Compiled.Diesis.Largo.TreeTable.MakeRoom.loop1 self._slots self._cells self._end self._count self._large (v1 - 1#32) s.1 s.2) (0#32, Array.replicate v1.toNat 0#64)
 
 /-- One round of loop 1 in `void Diesis.Largo.TreeTable.Remember(uint hash, int made)` -/
 def Compiled.Diesis.Largo.TreeTable.Remember.loop1 (_slots : Array (BitVec 64)) (_count : BitVec 32) (_cells : Array (BitVec 32)) (_end hash made : BitVec 32) (_large : Array Dotnet.BigInteger) (x1 x2 x3 : BitVec 32) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × BitVec 32) Compiled.Diesis.Largo.TreeTable) :=
@@ -1826,25 +1823,23 @@ def Compiled.Diesis.Largo.Runner.MakeConstants.loop1 (steps : Array (BitVec 32))
       else .throws .indexOutOfRange
     else .throws .indexOutOfRange
   else if x3.slt 0#32 then .throws .overflow
+  else if (BitVec.ofNat 32 x4.size).ult x3 then .throws .argument
   else
-    let v10 : Array (BitVec 32) := Array.replicate x3.toNat 0#32
-    if (BitVec.ofNat 32 x4.size).ult x3 || (BitVec.ofNat 32 v10.size).ult x3 then .throws .argument
-    else
-      .value (.done {
-         _code := _code,
-         _starts := _starts,
-         _counts := _counts,
-         _remembered := _remembered,
-         _constants := Dotnet.copy x4 (0#32).toNat v10 (0#32).toNat x3.toNat,
-         _trees := v1,
-         _answers := v2,
-         _indexed := _indexed,
-         _index := v3,
-         _stack := _stack,
-         _frame := _frame,
-         _top := _top,
-         _at := _at,
-         _result := _result })
+    .value (.done {
+       _code := _code,
+       _starts := _starts,
+       _counts := _counts,
+       _remembered := _remembered,
+       _constants := Dotnet.copy x4 (0#32).toNat (Array.replicate x3.toNat 0#32) (0#32).toNat x3.toNat,
+       _trees := v1,
+       _answers := v2,
+       _indexed := _indexed,
+       _index := v3,
+       _stack := _stack,
+       _frame := _frame,
+       _top := _top,
+       _at := _at,
+       _result := _result })
 
 /-- `void Diesis.Largo.Runner.MakeConstants(int[] steps)` -/
 def Compiled.Diesis.Largo.Runner.MakeConstants (self : Compiled.Diesis.Largo.Runner) (steps : Array (BitVec 32)) : Dotnet.Outcome Compiled.Diesis.Largo.Runner :=
@@ -2017,10 +2012,8 @@ def Compiled.Diesis.Largo.ListIndex.Add (self : Compiled.Diesis.Largo.ListIndex)
   if v6.slt v1 then
     let v7 : BitVec 32 := v6 * 2#32
     if v7.slt 0#32 then .throws .overflow
-    else
-      let v8 : Array (BitVec 32) := Array.replicate v7.toNat 0#32
-      if (BitVec.ofNat 32 v8.size).ult v6 then .throws .argument
-      else next1 (Dotnet.copy self._entries (0#32).toNat v8 (0#32).toNat v6.toNat)
+    else if v7.ult v6 then .throws .argument
+    else next1 (Dotnet.copy self._entries (0#32).toNat (Array.replicate v7.toNat 0#32) (0#32).toNat v6.toNat)
   else next1 self._entries
 
 /-- One round of loop 1 in `bool Diesis.Largo.Runner.IndexOneMore(int list)` -/
@@ -2153,10 +2146,8 @@ def Compiled.Diesis.Largo.ValueSet.Add (self : Compiled.Diesis.Largo.ValueSet) (
   else
     let v3 : BitVec 32 := (2#32 * v1) + 1#32
     if v3.slt 0#32 then .throws .overflow
-    else
-      let v4 : Array (BitVec 32) := Array.replicate v3.toNat 0#32
-      if (BitVec.ofNat 32 v4.size).ult v2 then .throws .argument
-      else next1 (Dotnet.copy self._words (0#32).toNat v4 (0#32).toNat v2.toNat)
+    else if v3.ult v2 then .throws .argument
+    else next1 (Dotnet.copy self._words (0#32).toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v2.toNat)
 
 /-- `int Diesis.Largo.Machine.Give(int value)` -/
 def Compiled.Diesis.Largo.Machine.Give (self : Compiled.Diesis.Largo.Machine) (value : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Largo.Machine) :=
@@ -2688,10 +2679,10 @@ def Compiled.Diesis.Largo.Runner.MakeRoom (self : Compiled.Diesis.Largo.Runner) 
   if v1.slt 268435456#32 then
     let v2 : BitVec 32 := v1 * 2#32
     if v2.slt 0#32 then .throws .overflow
+    else if v2.ult v1 then .throws .argument
     else
-      let v3 : Array (BitVec 32) := Array.replicate v2.toNat 0#32
-      if (BitVec.ofNat 32 v3.size).ult v1 then .throws .argument
-      else .value { self with _stack := Dotnet.copy self._stack (0#32).toNat v3 (0#32).toNat v1.toNat }
+      .value { self with
+        _stack := Dotnet.copy self._stack (0#32).toNat (Array.replicate v2.toNat 0#32) (0#32).toNat v1.toNat }
   else .throws .invalidOperation
 
 /-- `void Diesis.Largo.Runner.Call(int at)` -/
@@ -2828,9 +2819,8 @@ def Compiled.Diesis.Largo.AnswerTable.MakeRoom (self : Compiled.Diesis.Largo.Ans
   let v1 : BitVec 32 := BitVec.ofNat 32 self._slots.size * 2#32
   if v1.slt 0#32 then .throws .overflow
   else
-    let v2 : Array (BitVec 64) := Array.replicate v1.toNat 0#64
     Dotnet.loop (fun (s : BitVec 32 × Array (BitVec 64)) =>
-       Compiled.Diesis.Largo.AnswerTable.MakeRoom.loop1 self._slots self._cells self._end self._count self._recent (BitVec.ofNat 32 v2.size - 1#32) s.1 s.2) (0#32, v2)
+       Compiled.Diesis.Largo.AnswerTable.MakeRoom.loop1 self._slots self._cells self._end self._count self._recent (v1 - 1#32) s.1 s.2) (0#32, Array.replicate v1.toNat 0#64)
 
 /-- One round of loop 1 in `void Diesis.Largo.AnswerTable.Learn(int function, int[] from, int start, int count, int value)` -/
 def Compiled.Diesis.Largo.AnswerTable.Learn.loop1 (count start : BitVec 32) («from» : Array (BitVec 32)) (x1 function value : BitVec 32) (_slots : Array (BitVec 64)) (_count : BitVec 32) (_recent : Array (BitVec 32)) (x2 : BitVec 32) (_cells : Array (BitVec 32)) : Dotnet.Outcome (Dotnet.Step (BitVec 32 × Array (BitVec 32)) Compiled.Diesis.Largo.AnswerTable) :=
@@ -2874,10 +2864,8 @@ def Compiled.Diesis.Largo.AnswerTable.Learn (self : Compiled.Diesis.Largo.Answer
     if v2.slt ((self._end + count) + 3#32) then
       let v3 : BitVec 32 := v2 * 2#32
       if v3.slt 0#32 then .throws .overflow
-      else
-        let v4 : Array (BitVec 32) := Array.replicate v3.toNat 0#32
-        if (BitVec.ofNat 32 v4.size).ult v2 then .throws .argument
-        else next1 (Dotnet.copy self._cells (0#32).toNat v4 (0#32).toNat v2.toNat)
+      else if v3.ult v2 then .throws .argument
+      else next1 (Dotnet.copy self._cells (0#32).toNat (Array.replicate v3.toNat 0#32) (0#32).toNat v2.toNat)
     else next1 self._cells
 
 /-- `void Diesis.Largo.AnswerTable.LearnRecent(int function, int one, int two, int three, int value)` -/
@@ -3570,15 +3558,12 @@ def Compiled.Diesis.Largo.Runner.Run (self : Compiled.Diesis.Largo.Runner) (func
 def Compiled.Diesis.Largo.Machine.UsePins (self : Compiled.Diesis.Largo.Machine) (pins : BitVec 32) : Dotnet.Outcome Compiled.Diesis.Largo.Machine :=
   if self._pins = 0#32 then
     (Compiled.Diesis.Largo.Machine.Take self pins).bind fun (r1 : BitVec 32) =>
-      let v1 : Array (BitVec 32) := Array.replicate (1#32).toNat 0#32
-      if (0#32).toNat < v1.size then
-        (Compiled.Diesis.Largo.Runner.Run self._runner 1#32 (v1.setIfInBounds (0#32).toNat r1)).bind fun (r2 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
-          (Compiled.Diesis.Largo.Runner.Tag r2.2 r2.1).bind fun (r3 : BitVec 32) =>
-            if r3 = 1#32 then
-              (Compiled.Diesis.Largo.Runner.Branch r2.2 r2.1 0#32).bind fun (r4 : BitVec 32) =>
-                .value { self with _runner := r2.2, _pins := r4 }
-            else .throws .invalidOperation
-      else .throws .indexOutOfRange
+      (Compiled.Diesis.Largo.Runner.Run self._runner 1#32 ((Array.replicate (1#32).toNat 0#32).setIfInBounds (0#32).toNat r1)).bind fun (r2 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
+        (Compiled.Diesis.Largo.Runner.Tag r2.2 r2.1).bind fun (r3 : BitVec 32) =>
+          if r3 = 1#32 then
+            (Compiled.Diesis.Largo.Runner.Branch r2.2 r2.1 0#32).bind fun (r4 : BitVec 32) =>
+              .value { self with _runner := r2.2, _pins := r4 }
+          else .throws .invalidOperation
   else .throws .invalidOperation
 
 /-- `void Diesis.Largo.Machine.UsePins(int pins)` for calls in which every BigInteger made from bytes or by a shift has at most 2147483584 bits -/
@@ -3595,24 +3580,17 @@ def Compiled.Diesis.Largo.Machine.Accept (self : Compiled.Diesis.Largo.Machine) 
 def Compiled.Diesis.Largo.Machine.Declare (self : Compiled.Diesis.Largo.Machine) (declaration : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Largo.Machine) :=
   if self._pins = 0#32 then .throws .invalidOperation
   else
-    let v1 : Array (BitVec 32) := Array.replicate (3#32).toNat 0#32
-    if (0#32).toNat < v1.size then
-      if (1#32).toNat < v1.size then
-        (Compiled.Diesis.Largo.Machine.Take self declaration).bind fun (r1 : BitVec 32) =>
-          if (2#32).toNat < v1.size then
-            (Compiled.Diesis.Largo.Runner.Run self._runner 0#32 (((v1.setIfInBounds (0#32).toNat self._pins).setIfInBounds (1#32).toNat self._environment).setIfInBounds (2#32).toNat r1)).bind fun (r2 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
-              (Compiled.Diesis.Largo.Runner.Tag r2.2 r2.1).bind fun (r3 : BitVec 32) =>
-                let v2 : Compiled.Diesis.Largo.Machine := { self with _runner := r2.2 }
-                if r3 = 1#32 then
-                  (Compiled.Diesis.Largo.Runner.Branch r2.2 r2.1 0#32).bind fun (r4 : BitVec 32) =>
-                    (Compiled.Diesis.Largo.Machine.Accept v2 r4).bind fun (r5 : Compiled.Diesis.Largo.Machine) =>
-                      .value (0#32, r5)
-                else
-                  (Compiled.Diesis.Largo.Runner.Branch r2.2 r2.1 0#32).bind fun (r6 : BitVec 32) =>
-                    .value (r6, v2)
-          else .throws .indexOutOfRange
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
+    (Compiled.Diesis.Largo.Machine.Take self declaration).bind fun (r1 : BitVec 32) =>
+      (Compiled.Diesis.Largo.Runner.Run self._runner 0#32 ((((Array.replicate (3#32).toNat 0#32).setIfInBounds (0#32).toNat self._pins).setIfInBounds (1#32).toNat self._environment).setIfInBounds (2#32).toNat r1)).bind fun (r2 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
+        (Compiled.Diesis.Largo.Runner.Tag r2.2 r2.1).bind fun (r3 : BitVec 32) =>
+          let v1 : Compiled.Diesis.Largo.Machine := { self with _runner := r2.2 }
+          if r3 = 1#32 then
+            (Compiled.Diesis.Largo.Runner.Branch r2.2 r2.1 0#32).bind fun (r4 : BitVec 32) =>
+              (Compiled.Diesis.Largo.Machine.Accept v1 r4).bind fun (r5 : Compiled.Diesis.Largo.Machine) =>
+                .value (0#32, r5)
+          else
+            (Compiled.Diesis.Largo.Runner.Branch r2.2 r2.1 0#32).bind fun (r6 : BitVec 32) =>
+              .value (r6, v1)
 
 /-- `int Diesis.Largo.Machine.Declare(int declaration)` for calls in which every BigInteger made from bytes or by a shift has at most 2147483584 bits -/
 def Compiled.Diesis.Largo.Machine.Declare.when (self : Compiled.Diesis.Largo.Machine) (declaration : BitVec 32) (_fit : Dotnet.BigIntegersFit) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Largo.Machine) :=
@@ -3622,26 +3600,15 @@ def Compiled.Diesis.Largo.Machine.Declare.when (self : Compiled.Diesis.Largo.Mac
 def Compiled.Diesis.Largo.Machine.DeclareAnswered (self : Compiled.Diesis.Largo.Machine) (declaration type level value : BitVec 32) : Dotnet.Outcome (Bool × Compiled.Diesis.Largo.Machine) :=
   if self._pins = 0#32 then .throws .invalidOperation
   else
-    let v1 : Array (BitVec 32) := Array.replicate (5#32).toNat 0#32
-    if (0#32).toNat < v1.size then
-      if (1#32).toNat < v1.size then
-        if (2#32).toNat < v1.size then
-          if (3#32).toNat < v1.size then
-            if (4#32).toNat < v1.size then
-              (Compiled.Diesis.Largo.Runner.Run self._runner 3#32 (((((v1.setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat declaration).setIfInBounds (2#32).toNat type).setIfInBounds (3#32).toNat level).setIfInBounds (4#32).toNat value)).bind fun (r1 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
-                (Compiled.Diesis.Largo.Runner.Tag r1.2 r1.1).bind fun (r2 : BitVec 32) =>
-                  let v2 : Compiled.Diesis.Largo.Machine := { self with _runner := r1.2 }
-                  if r2 = 1#32 then
-                    (Compiled.Diesis.Largo.Runner.Branch r1.2 r1.1 0#32).bind fun (r3 : BitVec 32) =>
-                      (Compiled.Diesis.Largo.Machine.Accept v2 r3).bind fun (r4 : Compiled.Diesis.Largo.Machine) =>
-                        (Compiled.Diesis.Largo.ValueSet.Add r4._adopted declaration).bind fun (r5 : Compiled.Diesis.Largo.ValueSet) =>
-                          .value (true, { r4 with _adopted := r5 })
-                  else .value (false, v2)
-            else .throws .indexOutOfRange
-          else .throws .indexOutOfRange
-        else .throws .indexOutOfRange
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
+    (Compiled.Diesis.Largo.Runner.Run self._runner 3#32 ((((((Array.replicate (5#32).toNat 0#32).setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat declaration).setIfInBounds (2#32).toNat type).setIfInBounds (3#32).toNat level).setIfInBounds (4#32).toNat value)).bind fun (r1 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
+      (Compiled.Diesis.Largo.Runner.Tag r1.2 r1.1).bind fun (r2 : BitVec 32) =>
+        let v1 : Compiled.Diesis.Largo.Machine := { self with _runner := r1.2 }
+        if r2 = 1#32 then
+          (Compiled.Diesis.Largo.Runner.Branch r1.2 r1.1 0#32).bind fun (r3 : BitVec 32) =>
+            (Compiled.Diesis.Largo.Machine.Accept v1 r3).bind fun (r4 : Compiled.Diesis.Largo.Machine) =>
+              (Compiled.Diesis.Largo.ValueSet.Add r4._adopted declaration).bind fun (r5 : Compiled.Diesis.Largo.ValueSet) =>
+                .value (true, { r4 with _adopted := r5 })
+        else .value (false, v1)
 
 /-- `bool Diesis.Largo.Machine.DeclareAnswered(int declaration, int type, int level, int value)` for calls in which every BigInteger made from bytes or by a shift has at most 2147483584 bits -/
 def Compiled.Diesis.Largo.Machine.DeclareAnswered.when (self : Compiled.Diesis.Largo.Machine) (declaration type level value : BitVec 32) (_fit : Dotnet.BigIntegersFit) : Dotnet.Outcome (Bool × Compiled.Diesis.Largo.Machine) :=
@@ -3649,19 +3616,14 @@ def Compiled.Diesis.Largo.Machine.DeclareAnswered.when (self : Compiled.Diesis.L
 
 /-- `int Diesis.Largo.Machine.NameNumber(int name)` -/
 def Compiled.Diesis.Largo.Machine.NameNumber (self : Compiled.Diesis.Largo.Machine) (name : BitVec 32) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Largo.Machine) :=
-  let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      (Compiled.Diesis.Largo.Runner.Run self._runner 4#32 ((v1.setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat name)).bind fun (r1 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
-        (Compiled.Diesis.Largo.Runner.Tag r1.2 r1.1).bind fun (r2 : BitVec 32) =>
-          if r2 = 1#32 then
-            (Compiled.Diesis.Largo.Runner.Branch r1.2 r1.1 0#32).bind fun (r3 : BitVec 32) =>
-              (Compiled.Diesis.Largo.Runner.GetNumber r1.2 r3).bind fun (r4 : Dotnet.BigInteger) =>
-                (Dotnet.BigInteger.toInt32 r4).bind fun (r5 : BitVec 32) =>
-                  .value (r5, { self with _runner := r1.2 })
-          else .throws .invalidOperation
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  (Compiled.Diesis.Largo.Runner.Run self._runner 4#32 (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat name)).bind fun (r1 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
+    (Compiled.Diesis.Largo.Runner.Tag r1.2 r1.1).bind fun (r2 : BitVec 32) =>
+      if r2 = 1#32 then
+        (Compiled.Diesis.Largo.Runner.Branch r1.2 r1.1 0#32).bind fun (r3 : BitVec 32) =>
+          (Compiled.Diesis.Largo.Runner.GetNumber r1.2 r3).bind fun (r4 : Dotnet.BigInteger) =>
+            (Dotnet.BigInteger.toInt32 r4).bind fun (r5 : BitVec 32) =>
+              .value (r5, { self with _runner := r1.2 })
+      else .throws .invalidOperation
 
 /-- `int Diesis.Largo.Machine.NameNumber(int name)` for calls in which every BigInteger made from bytes or by a shift has at most 2147483584 bits -/
 def Compiled.Diesis.Largo.Machine.NameNumber.when (self : Compiled.Diesis.Largo.Machine) (name : BitVec 32) (_fit : Dotnet.BigIntegersFit) : Dotnet.Outcome (BitVec 32 × Compiled.Diesis.Largo.Machine) :=
@@ -3669,16 +3631,9 @@ def Compiled.Diesis.Largo.Machine.NameNumber.when (self : Compiled.Diesis.Largo.
 
 /-- `bool Diesis.Largo.Machine.Opens(int field, int list)` -/
 def Compiled.Diesis.Largo.Machine.Opens (self : Compiled.Diesis.Largo.Machine) (field list : BitVec 32) : Dotnet.Outcome (Bool × Compiled.Diesis.Largo.Machine) :=
-  let v1 : Array (BitVec 32) := Array.replicate (3#32).toNat 0#32
-  if (0#32).toNat < v1.size then
-    if (1#32).toNat < v1.size then
-      if (2#32).toNat < v1.size then
-        (Compiled.Diesis.Largo.Runner.Run self._runner 5#32 (((v1.setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat field).setIfInBounds (2#32).toNat list)).bind fun (r1 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
-          (Compiled.Diesis.Largo.Runner.Tag r1.2 r1.1).bind fun (r2 : BitVec 32) =>
-            .value (decide (r2 = 1#32), { self with _runner := r1.2 })
-      else .throws .indexOutOfRange
-    else .throws .indexOutOfRange
-  else .throws .indexOutOfRange
+  (Compiled.Diesis.Largo.Runner.Run self._runner 5#32 ((((Array.replicate (3#32).toNat 0#32).setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat field).setIfInBounds (2#32).toNat list)).bind fun (r1 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
+    (Compiled.Diesis.Largo.Runner.Tag r1.2 r1.1).bind fun (r2 : BitVec 32) =>
+      .value (decide (r2 = 1#32), { self with _runner := r1.2 })
 
 /-- `bool Diesis.Largo.Machine.Opens(int field, int list)` for calls in which every BigInteger made from bytes or by a shift has at most 2147483584 bits -/
 def Compiled.Diesis.Largo.Machine.Opens.when (self : Compiled.Diesis.Largo.Machine) (field list : BitVec 32) (_fit : Dotnet.BigIntegersFit) : Dotnet.Outcome (Bool × Compiled.Diesis.Largo.Machine) :=
@@ -3688,14 +3643,9 @@ def Compiled.Diesis.Largo.Machine.Opens.when (self : Compiled.Diesis.Largo.Machi
 def Compiled.Diesis.Largo.Machine.Stores (self : Compiled.Diesis.Largo.Machine) (declaration : BitVec 32) : Dotnet.Outcome (Bool × Compiled.Diesis.Largo.Machine) :=
   (Compiled.Diesis.Largo.Machine.Take self declaration).bind fun (r1 : BitVec 32) =>
     let next1 : Dotnet.Outcome (Bool × Compiled.Diesis.Largo.Machine) :=
-      let v1 : Array (BitVec 32) := Array.replicate (2#32).toNat 0#32
-      if (0#32).toNat < v1.size then
-        if (1#32).toNat < v1.size then
-          (Compiled.Diesis.Largo.Runner.Run self._runner 2#32 ((v1.setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat r1)).bind fun (r2 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
-            (Compiled.Diesis.Largo.Runner.Tag r2.2 r2.1).bind fun (r3 : BitVec 32) =>
-              .value (decide (r3 = 1#32), { self with _runner := r2.2 })
-        else .throws .indexOutOfRange
-      else .throws .indexOutOfRange
+      (Compiled.Diesis.Largo.Runner.Run self._runner 2#32 (((Array.replicate (2#32).toNat 0#32).setIfInBounds (0#32).toNat self._environment).setIfInBounds (1#32).toNat r1)).bind fun (r2 : BitVec 32 × Compiled.Diesis.Largo.Runner) =>
+        (Compiled.Diesis.Largo.Runner.Tag r2.2 r2.1).bind fun (r3 : BitVec 32) =>
+          .value (decide (r3 = 1#32), { self with _runner := r2.2 })
     if r1.slt 0#32 then next1
     else
       (Compiled.Diesis.Largo.ValueSet.Has self._adopted r1).bind fun (r4 : Bool) =>
@@ -4322,18 +4272,16 @@ def Compiled.Diesis.Rules.Rules.SetConstant (self : Compiled.Diesis.Rules.Rules)
   else if name.slt 268435456#32 then
     let v2 : BitVec 32 := name * 2#32
     if v2.slt 0#32 then .throws .overflow
+    else if v2.ult v1 then .throws .argument
     else
-      let v3 : Array Compiled.Diesis.Rules.Constant :=
-        Array.replicate v2.toNat {
+      next1 (Dotnet.copy self._constants (0#32).toNat (Array.replicate v2.toNat {
           Kind := 0#32,
           Levels := 0#32,
           «Type» := 0#32,
           Value := 0#32,
           Operation := 0#32,
           All := 0#32,
-          Projections := 0#32 }
-      if (BitVec.ofNat 32 v3.size).ult v1 then .throws .argument
-      else next1 (Dotnet.copy self._constants (0#32).toNat v3 (0#32).toNat v1.toNat)
+          Projections := 0#32 }) (0#32).toNat v1.toNat)
   else .throws .invalidOperation
 
 /-- `bool Diesis.Rules.Rules.Learn(int name, int levels, int type, int body)` -/
@@ -4411,10 +4359,8 @@ def Compiled.Diesis.Rules.Rules.AddName (self : Compiled.Diesis.Rules.Rules) (va
         let v2 : BitVec 32 := v1 * 2#32
         if v2.slt 0#32 then .throws .overflow
         else if self._nameCount.slt 0#32 then .throws .argumentOutOfRange
-        else
-          let v3 : Array (BitVec 32) := Array.replicate v2.toNat 0#32
-          if v1.ult self._nameCount || (BitVec.ofNat 32 v3.size).ult self._nameCount then .throws .argument
-          else next1 (Dotnet.copy self._names (0#32).toNat v3 (0#32).toNat self._nameCount.toNat)
+        else if v1.ult self._nameCount || v2.ult self._nameCount then .throws .argument
+        else next1 (Dotnet.copy self._names (0#32).toNat (Array.replicate v2.toNat 0#32) (0#32).toNat self._nameCount.toNat)
       else next1 self._names
 
 /-- `int Diesis.Rules.Rules.AddName(int value)` for calls in which every BigInteger made from bytes or by a shift has at most 2147483584 bits -/
@@ -4498,10 +4444,8 @@ def Compiled.Diesis.Rules.Rules.Add (self : Compiled.Diesis.Rules.Rules) (kind l
       let v2 : BitVec 32 := v1 * 2#32
       if v2.slt 0#32 then .throws .overflow
       else if self._nodeCount.slt 0#32 then .throws .argumentOutOfRange
-      else
-        let v3 : Array Compiled.Diesis.Rules.Node := Array.replicate v2.toNat { Info := 0#32, First := 0#32, Second := 0#32, Third := 0#32, Fresh := 0#32 }
-        if v1.ult self._nodeCount || (BitVec.ofNat 32 v3.size).ult self._nodeCount then .throws .argument
-        else next1 (Dotnet.copy self._nodes (0#32).toNat v3 (0#32).toNat self._nodeCount.toNat)
+      else if v1.ult self._nodeCount || v2.ult self._nodeCount then .throws .argument
+      else next1 (Dotnet.copy self._nodes (0#32).toNat (Array.replicate v2.toNat { Info := 0#32, First := 0#32, Second := 0#32, Third := 0#32, Fresh := 0#32 }) (0#32).toNat self._nodeCount.toNat)
     else next1 self._nodes
 
 /-- `int Diesis.Rules.Rules.AddText(int name)` -/
@@ -4538,10 +4482,8 @@ def Compiled.Diesis.Rules.Rules.PushPair (self : Compiled.Diesis.Rules.Rules) (v
     let v2 : BitVec 32 := v1 * 2#32
     if v2.slt 0#32 then .throws .overflow
     else if self._pairCount.slt 0#32 then .throws .argumentOutOfRange
-    else
-      let v3 : Array Compiled.Diesis.Rules.Pair := Array.replicate v2.toNat { Value := 0#32, Term := 0#32 }
-      if v1.ult self._pairCount || (BitVec.ofNat 32 v3.size).ult self._pairCount then .throws .argument
-      else next1 (Dotnet.copy self._pairs (0#32).toNat v3 (0#32).toNat self._pairCount.toNat)
+    else if v1.ult self._pairCount || v2.ult self._pairCount then .throws .argument
+    else next1 (Dotnet.copy self._pairs (0#32).toNat (Array.replicate v2.toNat { Value := 0#32, Term := 0#32 }) (0#32).toNat self._pairCount.toNat)
   else next1 self._pairs
 
 /-- `bool Diesis.Rules.Rules.IsPair(int pair, int term)` -/
@@ -5007,10 +4949,8 @@ def Compiled.Diesis.Rules.Rules.Push (self : Compiled.Diesis.Rules.Rules) (value
     let v2 : BitVec 32 := v1 * 2#32
     if v2.slt 0#32 then .throws .overflow
     else if self._numberCount.slt 0#32 then .throws .argumentOutOfRange
-    else
-      let v3 : Array Dotnet.BigInteger := Array.replicate v2.toNat (Dotnet.BigInteger.of 0)
-      if v1.ult self._numberCount || (BitVec.ofNat 32 v3.size).ult self._numberCount then .throws .argument
-      else next1 (Dotnet.copy self._numbers (0#32).toNat v3 (0#32).toNat self._numberCount.toNat)
+    else if v1.ult self._numberCount || v2.ult self._numberCount then .throws .argument
+    else next1 (Dotnet.copy self._numbers (0#32).toNat (Array.replicate v2.toNat (Dotnet.BigInteger.of 0)) (0#32).toNat self._numberCount.toNat)
   else next1 self._numbers
 
 /-- `int Diesis.Rules.Rules.AddNumber(System.Numerics.BigInteger value)` -/
@@ -5308,10 +5248,8 @@ def Compiled.Diesis.Rules.Rules.AddRow (self : Compiled.Diesis.Rules.Rules) (ter
     let v2 : BitVec 32 := v1 * 2#32
     if v2.slt 0#32 then .throws .overflow
     else if self._rowCount.slt 0#32 then .throws .argumentOutOfRange
-    else
-      let v3 : Array Compiled.Diesis.Rules.Row := Array.replicate v2.toNat { Term := 0#32, Offset := 0#32, Result := 0#32 }
-      if v1.ult self._rowCount || (BitVec.ofNat 32 v3.size).ult self._rowCount then .throws .argument
-      else next1 (Dotnet.copy self._rows (0#32).toNat v3 (0#32).toNat self._rowCount.toNat)
+    else if v1.ult self._rowCount || v2.ult self._rowCount then .throws .argument
+    else next1 (Dotnet.copy self._rows (0#32).toNat (Array.replicate v2.toNat { Term := 0#32, Offset := 0#32, Result := 0#32 }) (0#32).toNat self._rowCount.toNat)
   else next1 self._rows
 
 /-- `int Diesis.Rules.Rules.Row(int term, int offset, int first, int second, int third, int result)` -/
@@ -5539,10 +5477,8 @@ def Compiled.Diesis.Rules.Rules.Say (self : Compiled.Diesis.Rules.Rules) (info l
     let v2 : BitVec 32 := v1 * 2#32
     if v2.slt 0#32 then .throws .overflow
     else if self._factCount.slt 0#32 then .throws .argumentOutOfRange
-    else
-      let v3 : Array Compiled.Diesis.Rules.Fact := Array.replicate v2.toNat { Info := 0#32, Left := 0#32, Right := 0#32, Subject := 0#32 }
-      if v1.ult self._factCount || (BitVec.ofNat 32 v3.size).ult self._factCount then .throws .argument
-      else next1 (Dotnet.copy self._facts (0#32).toNat v3 (0#32).toNat self._factCount.toNat)
+    else if v1.ult self._factCount || v2.ult self._factCount then .throws .argument
+    else next1 (Dotnet.copy self._facts (0#32).toNat (Array.replicate v2.toNat { Info := 0#32, Left := 0#32, Right := 0#32, Subject := 0#32 }) (0#32).toNat self._factCount.toNat)
   else next1 self._facts
 
 /-- `int Diesis.Rules.Rules.End(int row)` -/
@@ -5580,10 +5516,8 @@ def Compiled.Diesis.Rules.Rules.KeepLevelFact (self : Compiled.Diesis.Rules.Rule
                 let v3 : BitVec 32 := v2 * 2#32
                 if v3.slt 0#32 then .throws .overflow
                 else if self._levelFactCount.slt 0#32 then .throws .argumentOutOfRange
-                else
-                  let v4 : Array Compiled.Diesis.Rules.Fact := Array.replicate v3.toNat { Info := 0#32, Left := 0#32, Right := 0#32, Subject := 0#32 }
-                  if v2.ult self._levelFactCount || (BitVec.ofNat 32 v4.size).ult self._levelFactCount then .throws .argument
-                  else next1 (Dotnet.copy self._levelFacts (0#32).toNat v4 (0#32).toNat self._levelFactCount.toNat)
+                else if v2.ult self._levelFactCount || v3.ult self._levelFactCount then .throws .argument
+                else next1 (Dotnet.copy self._levelFacts (0#32).toNat (Array.replicate v3.toNat { Info := 0#32, Left := 0#32, Right := 0#32, Subject := 0#32 }) (0#32).toNat self._levelFactCount.toNat)
               else next1 self._levelFacts
       else .value v1
 
