@@ -198,11 +198,11 @@ def measured(lines, folder, file, log, limit):
     began = time.monotonic()
     with log.open("w") as out:
         process = subprocess.Popen([*counted, "/bin/sh", "-c", lines], cwd=folder, env=clean({"IN": str(file)}), stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-        # A machine that does other work is slower by the clock. So a run may take three times the limit, and the processors' time is looked at, too.
+        # A machine that does other work is slower by the clock, and a run that is ended here ends the whole call. So it may take ten times the limit, and the processors' time is looked at, too.
         timer = ThreadPoolExecutor(1)
         waiting = timer.submit(os.wait4, process.pid, 0)
         try:
-            _, status, used = waiting.result(3 * limit if limit else None)
+            _, status, used = waiting.result(10 * limit if limit else None)
         except TimeoutError:
             os.killpg(process.pid, signal.SIGKILL)
             _, status, used = waiting.result()

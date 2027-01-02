@@ -433,6 +433,12 @@ class Ready(unittest.TestCase):
         self.assertEqual(row["exit"], 0)
         self.assertGreaterEqual(row["seconds"], 1.2)
         self.assertLess(row["cpu"], row["seconds"] - 1)
+        # One that does not end is ended, with everything that it started.
+        row = tool["measured"]("sleep 3600 & echo $! > other; wait", self.top, self.top, self.top / "log.txt", 0.1)
+        self.assertEqual(row["exit"], -9)
+        self.assertGreaterEqual(row["seconds"], 1)
+        other = Path("/proc", (self.top / "other").read_text().strip(), "stat")
+        self.assertTrue(not other.exists() or ") Z " in other.read_text())
         # The rest must not depend on how busy this computer is, so here the times are made up.
         for cpu, late in ((0.3, False), (60.5, True)):
             self.instead(measured=lambda lines, tree, file, log, limit: dict(exit=int(file.read_text().split()[0]), seconds=61.5 if limit and "good" in file.name else 1, cpu=cpu, mb=1, instructions=None))
