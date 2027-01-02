@@ -95,7 +95,7 @@ calls a method which can throw, Diesis ended with an error of its own. The same 
 what you got. Now every command does what only that one did, and `--arena-export` differs in two things: it reads some old and handmade first lines that the Arena's tests have, and
 it prints less about a file that is accepted. On a sample of 100,000 declarations of Mathlib, `--check-export` with eight workers now takes 11.6 billion instructions in place of
 14.2, and 2.4 GB of memory in place of 2.3 (the middle of four runs each, in turn, Lean 4.36.0, native build). With one worker nothing changes.
-`DIESIS_FIRST_THREAD_STEPS=0` still hands out all work to the threads from the first step on.
+`DIESIS_FIRST_THREAD_STEPS=0` still hands out the work to the threads from the first step on, except where fewer declarations are ready than there are threads.
 `scripts/arena-check.sh` runs the same program with the same command for every file and no longer has modes. `DIESIS_ARENA_LATENCY` does nothing now. Called without a file, the script ends with 70 and no longer with 1, which
 would have said that a file was rejected.
 

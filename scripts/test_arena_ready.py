@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import types
@@ -420,9 +421,9 @@ class Ready(unittest.TestCase):
         small = self.data / "init-prelude.ndjson"
         counted = tool["lines_of"]
 
-        def changed(path):
+        def changed(test):
             small.write_text("0 another prelude\n")
-            return counted(path)
+            return counted(test)
 
         self.instead(lines_of=changed)
         status, text = self.run_entry()
@@ -433,6 +434,31 @@ class Ready(unittest.TestCase):
         self.assertIn("large: FAILED", text)
         self.assertIn("is not the test init-prelude of the Arena", text)
         self.assertEqual((self.top / "asked.txt").read_text(), "copies copies50 ")
+
+    def test_the_lines_are_counted_in_what_has_the_checksum(self):
+        """A file with other contents lies there while the lines are counted, and is gone again afterwards."""
+        wrong, copyfile = self.data / "bad-two.ndjson", shutil.copyfile
+        text = wrong.read_text()
+
+        def changed(path, to):
+            wrong.write_text("a short one\n")
+            return copyfile(path, to)
+
+        self.fault(f"pathlib.Path({str(wrong)!r}).write_text({text!r})")
+        with unittest.mock.patch("shutil.copyfile", changed):
+            status, said = self.run_entry()
+        self.assertEqual((status, self.has_no_entry()), (1, True), said)
+        self.assertIn(f"large: FAILED: {wrong} is not the test bad/two of the Arena", said)
+
+    def test_the_answers_about_one_large_file_are_not_written_over_those_about_another(self):
+        hosts = [self.top / f"{name}.ndjson" for name in ("library-tests", "library")]
+        for host in hosts:
+            host.write_text(host.stem)
+        status, text = self.run_entry(*(word for host in hosts for word in ("--largest", host)))
+        self.assertEqual(status, 0, text)
+        for host in hosts:
+            found = json.loads((self.work / f"large-answers/{host.stem}.json").read_text())
+            self.assertEqual(found["LargeSha256"], hashlib.sha256(host.read_bytes()).hexdigest())
 
     def test_a_large_file_stays_the_one_that_was_there_at_the_beginning(self):
         host = self.top / "library.ndjson"

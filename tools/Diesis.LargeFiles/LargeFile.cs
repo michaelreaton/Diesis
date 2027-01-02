@@ -48,7 +48,8 @@ internal sealed class LargeFile : IDisposable
             while (!rest.IsEmpty)
             {
                 int length = rest.IndexOf((byte)'\n') + 1;
-                if (length == 0) length = rest.Length;
+                // What is put in behind it would become a part of it.
+                if (length == 0) throw new InvalidDataException($"{path}: the last line has no end, so nothing can be put in behind it.");
                 end += length;
                 if (Places.Count == 0)
                 {

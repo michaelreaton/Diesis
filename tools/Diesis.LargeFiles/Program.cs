@@ -120,6 +120,7 @@ internal static class Program
         if (!path.EndsWith(".json", StringComparison.Ordinal)) return [new(Path.GetFileNameWithoutExtension(path), Path.GetFullPath(path))];
         using JsonDocument list = JsonDocument.Parse(File.ReadAllBytes(path));
         return [.. list.RootElement.GetProperty("tests").EnumerateArray().Where(static test => test.GetProperty("outcome").GetString() == "reject")
-            .Select(static test => new Test(test.GetProperty("name").GetString()!, test.GetProperty("path").GetString() is { Length: > 0 } file ? Path.GetFullPath(file) : ""))];
+            .Select(static test => new Test(test.GetProperty("name").GetString()!, test.GetProperty("path").GetString() is { Length: > 0 } file ? Path.GetFullPath(file) : "",
+                test.TryGetProperty("sha256", out JsonElement hash) ? hash.GetString() : null))];
     }
 }

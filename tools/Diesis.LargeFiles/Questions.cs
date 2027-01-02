@@ -14,7 +14,10 @@ using System.Threading.Tasks;
 namespace Diesis.LargeFiles;
 
 /// <summary>A small export that has to be rejected.</summary>
-internal sealed record Test(string Name, string Path);
+/// <param name="Name">What it is called in the report.</param>
+/// <param name="Path">Where it lies.</param>
+/// <param name="Sha256">What it has to be, if a list says so.</param>
+internal sealed record Test(string Name, string Path, string? Sha256 = null);
 
 /// <summary>One run of the checker: where in the large file, and with the wrong file or with its right part.</summary>
 internal sealed record Row(string Place, string What, int At, int Exit, double Seconds, long Bytes, long Terms, int Declarations, string Said)
@@ -50,6 +53,8 @@ internal sealed class Questions(LargeFile large, Checker checker)
     {
         if (new FileInfo(test.Path).Length >= 64 << 20) return new(test.Name, "", "it is a large file itself", []);
         byte[] text = File.ReadAllBytes(test.Path);
+        string hash = Contents.Of(text);
+        if (test.Sha256 is not null && test.Sha256 != hash) throw new IOException($"{test.Path} is not the test {test.Name} of the list.");
         List<Row> rows = [];
         string? why;
         try
@@ -60,7 +65,7 @@ internal sealed class Questions(LargeFile large, Checker checker)
         {
             why = e.Message;
         }
-        return new(test.Name, Contents.Of(text), why, rows);
+        return new(test.Name, hash, why, rows);
     }
 
     // Says why the test cannot be put in, or null.
@@ -95,6 +100,8 @@ internal sealed class Questions(LargeFile large, Checker checker)
             Console.WriteLine($"NO ANSWER about {name} alone");
             return null;
         }
+        Counts first = large.Places[places[0]].Counts;
+        if (small.Moved(plan, small.Lines, first).Written.SequenceEqual(small.Moved(plan, right, first).Written)) return "what is wrong in it is left out, because the large file has the same";
         foreach ((string place, int at) in Places.Zip(places))
         {
             foreach ((string what, int lines) in ((string, int)[])[(Row.Wrong, small.Lines), (Row.Right, right)])
@@ -125,6 +132,7 @@ internal sealed class Questions(LargeFile large, Checker checker)
 
     // How many lines from the beginning of the file are right, which means that the checker accepts them alone. It says which declaration
     // is the first wrong one. Where that does not settle it, for a line that is no record, half of what is left is tried again and again.
+    // The whole file was rejected, so it is never asked about again as a part of itself.
     // More may be right than what is found. Null if the checker gave no answer about one of the parts.
     private int? RightPart(SmallFile small, Answer alone)
     {
@@ -144,7 +152,7 @@ internal sealed class Questions(LargeFile large, Checker checker)
             if (before < high)
             {
                 if (!Accepted(before)) high = before;
-                else if (!Accepted(before + 1)) return answered ? before : null;
+                else if (before + 1 == high || !Accepted(before + 1)) return answered ? before : null;
                 else low = before + 1;
             }
         }

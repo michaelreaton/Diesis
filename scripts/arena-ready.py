@@ -25,6 +25,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import functools
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -237,9 +238,12 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def lines_of(path):
-    with path.open("rb") as file:
-        return sum(1 for _ in file)
+def lines_of(test):
+    """How many lines a test has. What is counted is what has the checksum."""
+    data = Path(test["path"]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != test["sha256"]:
+        raise Failed(f"{test['path']} is not the test {test['name']} of the Arena")
+    return sum(1 for _ in io.BytesIO(data))
 
 
 def files_in(folder):
@@ -446,7 +450,7 @@ class Run:
         if digest(small) != test["sha256"]:
             raise Failed(f"{test['path']} is not the test {LARGE_OF} of the Arena")
         # A line defines at most one term.
-        longest = max((lines_of(Path(t["path"])), t["name"]) for t in wrong)
+        longest = max((lines_of(test), test["name"]) for test in wrong)
         if longest[0] > WORKERS_FROM:
             raise Failed(f"{longest[1]} has {longest[0]:,} lines, and the entry says that the wrong exports of the Arena are small")
         hosts = [(folder / f"copies{copies}.ndjson", every, more_than) for copies, every, more_than in LARGE[self.name]]
@@ -458,7 +462,10 @@ class Run:
 
     def inside(self, host, wrong, more_than, program, env):
         """Runs the wrong tests inside of one large file, and counts the answers again: for each test and each place the wrong file rejected, and the right part accepted."""
-        report, asked = self.work / f"large-{host.stem}.json", self.work / f"large-{host.stem}-tests.json"
+        # Two folders, so that no name of a large file can make the one the other.
+        report, asked = self.work / "large-answers" / f"{host.stem}.json", self.work / "large-tests" / f"{host.stem}.json"
+        for file in (report, asked):
+            file.parent.mkdir(exist_ok=True)
         asked.write_text(json.dumps(dict(tests=wrong)))
         # The same shell as for the tests.
         said = subprocess.run([*program, "--run", shlex.join(["/bin/sh", "-c", self.clone.fields["run"]]), "--in", self.clone.tree, *(word for name in PROGRAMS for word in ("--programs", name)),
@@ -615,7 +622,7 @@ def main(args):
     run.add_argument("--work", type=path, required=True, help="a folder that is not there yet")
     run.add_argument("--source", type=path, default=ROOT, help="the repository to clone (this one)")
     run.add_argument("--con-leche", type=path, help="a clone of con-leche at the revision of the proof, which Lean then need not fetch")
-    run.add_argument("--largest", type=path, action="append", default=[], help="one more right export for the step large, such as Mathlib's")
+    run.add_argument("--largest", type=path, action="append", default=[], help="one more right export for the step large, such as Mathlib's. That it is right is what you say")
     run.add_argument("--largest-every", type=number, default=1, help="only every so many of the wrong tests go into the files of --largest (all)")
     run.add_argument("--side-by-side", type=number, default=6, help="how many small tests at a time")
     run.add_argument("--large-side-by-side", type=number, default=2, help="how many large files at a time")

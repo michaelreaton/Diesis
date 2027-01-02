@@ -72,6 +72,9 @@ and without `--second off` a second kernel checks a small file again, for at mos
 | Terms of one shape get a common number, which the memories use as a key | from 524,288 terms on, if there is memory for it and the processor has BMI2 and SSE4.2 | What is found again |
 | Workers keep more before they begin with an empty memory | from about 16.8 million terms on with eight workers, by how much memory is free | What is found again. Larger tables are used from 1,048,576 terms on |
 
+The first thread looks at its steps and at the time only between two declarations, so the last one that it begins can take longer. Where fewer declarations are ready to be checked than there are workers, the first thread checks
+them, in a file of every size.
+
 The reader can reject a malformed record before anything is checked, and a first line that it does not understand is declined. None of the above is asked before anything else is rejected: if the workers do not accept a file, one thread checks it again from the beginning, and only that run can reject. So what has to be shown is that the workers never
 accept what one thread refuses. Why that is so is written in [the design notes](design.md#11-checking-on-several-threads). It is not proved.
 

@@ -353,6 +353,44 @@ public sealed class LargeFilesTests : IDisposable
         Assert.Equal(why is null, Found["Tests"]![0]!["WhyNot"] is null);
     }
 
+    // Rejects each text the first time and accepts it from then on.
+    private const string OnlyOnce = "if mkdir \"$D/$(cksum < \"$1\" | tr ' ' '-')\" 2> /dev/null; then echo 'FIRST FAILURE: wrong index=2/2'; exit 1; fi; exit 0";
+
+    [Fact]
+    public void A_wrong_file_is_never_its_own_right_part()
+    {
+        Begin();
+        // It says that the last declaration is the first wrong one. What comes before that is right, and all of it is the wrong file.
+        Write("mood", $"if [ $(grep -c '\"axiom\"' \"$1\") -lt 2 ]; then exit 0; fi; {OnlyOnce}");
+        Assert.Equal(0, Ask());
+        Assert.Equal([2, 1, 2, 1, 2, 1], Rows.Select(static row => (int)row!["Declarations"]!));
+    }
+
+    [Fact]
+    public void A_file_whose_fault_would_be_left_out_is_not_put_in()
+    {
+        Begin();
+        string[] lines = Gate.Split('\n');
+        int first = Array.FindIndex(lines, static line => line.StartsWith("{\"inductive\"", StringComparison.Ordinal));
+        // The large file has this declaration too. So neither the one nor the repeated one is put in, and both files would be the same.
+        Write("large.ndjson", Gate);
+        Write("wrong.ndjson", string.Join('\n', [.. lines[..(first + 1)], lines[first], ""]));
+        Write("mood", $"if [ $(wc -l < \"$1\") -le {first + 2} ]; then if [ $(grep -c '^{{\"inductive\"' \"$1\") -eq 2 ]; then exit 1; fi; exit 0; fi; {OnlyOnce}");
+        Assert.Equal(2, Ask());
+        Assert.Empty(Rows);
+        Assert.StartsWith("what is wrong in it is left out", (string)Found["Tests"]![0]!["WhyNot"]!, StringComparison.Ordinal);
+    }
+
+    /// <summary>What is put in behind the last line would become a part of it. Then the checker rejects that line, and not what was put in.</summary>
+    [Fact]
+    public void A_large_file_without_an_end_of_its_last_line_is_refused()
+    {
+        Begin();
+        File.WriteAllText(Large, File.ReadAllText(Large)[..^1]);
+        Assert.Equal(2, Ask());
+        Assert.Equal((0, false), (Asked, File.Exists(Report)));
+    }
+
     [Fact]
     public void A_command_that_would_run_the_original_is_refused()
     {
@@ -528,6 +566,18 @@ public sealed class LargeFilesTests : IDisposable
         Assert.Equal(2, Ask(list));
         List(("one", WrongFile), ("two", Path.Combine(_dir, "gone.ndjson")));
         Assert.Equal(2, Ask(list));
+        // A list says what each of them has to be.
+        foreach ((string hash, int exit) in ((string, int)[])[(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(WrongFile))), 0), (new string('0', 64), 2)])
+        {
+            List(("one", WrongFile));
+            JsonNode withHash = JsonNode.Parse(File.ReadAllText(list))!;
+            withHash["tests"]![0]!["sha256"] = hash;
+            File.WriteAllText(list, withHash.ToJsonString());
+            File.Delete(Path.Combine(_dir, "asked"));
+            Assert.Equal(exit, Ask(list));
+            Assert.Equal((exit == 0, exit == 0), (File.Exists(Report), Asked > 0));
+        }
+        File.Delete(Path.Combine(_dir, "asked"));
         List(("one", WrongFile), ("one", WrongFile));
         Assert.Equal(64, Ask(list));
         Assert.Equal(0, Asked);
