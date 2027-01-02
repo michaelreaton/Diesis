@@ -780,7 +780,7 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>What something that a method reaches can be over, as far as its type in the code says it. Whoever asks whether two things can be in one place asks this, and nothing else about what kind of thing each is.</summary>
-    private enum Ground
+    internal enum Ground
     {
         /// <summary>Nobody has said what it can be over. So it can be over everything.</summary>
         Unknown,
@@ -799,7 +799,7 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>What something can be over, and the type of the value there. For a span and a memory that is the type of an element.</summary>
-    private static (Ground Ground, ModelType Type, CilType Code) GroundOf(bool isWithin, bool isInABox, ModelType type, CilType code)
+    internal static (Ground Ground, ModelType Type, CilType Code) GroundOf(bool isWithin, bool isInABox, ModelType type, CilType code)
     {
         if (isInABox) return (Ground.InABox, type, code);
         if (isWithin) return (Ground.Anywhere, type, code);
@@ -809,11 +809,10 @@ internal sealed partial class MethodTranslator
     }
 
     /// <summary>Whether two places can be one, or one of them be in the other.</summary>
-    private bool MayMeet(Reached a, Reached b) => MayMeet(GroundOf(a.IsWithin, a.IsInABox, a.Type, a.Code), GroundOf(b.IsWithin, b.IsInABox, b.Type, b.Code));
+    private bool MayMeet(Reached a, Reached b) => MayMeet(_method.Assembly.Library.LoadedTypes, GroundOf(a.IsWithin, a.IsInABox, a.Type, a.Code), GroundOf(b.IsWithin, b.IsInABox, b.Type, b.Code));
 
-    private bool MayMeet((Ground Ground, ModelType Type, CilType Code) a, (Ground Ground, ModelType Type, CilType Code) b)
+    internal static bool MayMeet(LoadedTypes types, (Ground Ground, ModelType Type, CilType Code) a, (Ground Ground, ModelType Type, CilType Code) b)
     {
-        LoadedTypes types = _method.Assembly.Library.LoadedTypes;
         return (a.Ground, b.Ground) switch
         {
             (Ground.Unknown, _) or (_, Ground.Unknown) => true,
